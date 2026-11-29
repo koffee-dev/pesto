@@ -1,0 +1,8 @@
+# Store text files with LF; Python and PowerShell edits on Windows write CRLF.
+* text=auto eol=lf
+*.png binary
+*.jpg binary
+*.ttf binary
+*.pbrush binary
+*.zip binary
+*.jar binary
