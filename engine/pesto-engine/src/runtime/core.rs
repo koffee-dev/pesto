@@ -428,6 +428,20 @@ impl Core {
     }
 
     fn pick_color(&mut self, x: f32, y: f32, all_layers: bool) {
+        // The composite the screen shows (blend modes, masks, clipping, groups), before paper.
+        let composite = match &mut self.doc {
+            Some(dm) if all_layers => {
+                let size = dm.doc.size.as_ivec2();
+                let p = IVec2::new(x.floor() as i32, y.floor() as i32);
+                (p.x >= 0 && p.y >= 0 && p.x < size.x && p.y < size.y).then(|| {
+                    let views = dm.doc.layer_views();
+                    dm.compositor.render(&self.gpu, &views, &[], false);
+                    let px = read_texture_rgba8(&self.gpu, dm.compositor.texture(), IRect { min: p, max: p + IVec2::ONE });
+                    [px[0] as f32 / 255.0, px[1] as f32 / 255.0, px[2] as f32 / 255.0, px[3] as f32 / 255.0]
+                })
+            }
+            _ => None,
+        };
         let Some(d) = &self.doc else { return };
         let size = d.doc.size.as_ivec2();
         let p = IVec2::new(x.floor() as i32, y.floor() as i32);
@@ -448,11 +462,7 @@ impl Core {
         let premul = if all_layers {
             let mut acc = d.doc.background;
             if inside {
-                let mut layers = [0.0f32; 4];
-                for l in d.doc.layers.iter().filter(|l| l.props.visible) {
-                    layers = blend_reference(l.props.blend, layers, read(l), l.props.opacity);
-                }
-                acc = blend_reference(BlendMode::Normal, acc, layers, 1.0);
+                acc = blend_reference(BlendMode::Normal, acc, composite.unwrap_or([0.0; 4]), 1.0);
             }
             acc
         } else if inside {

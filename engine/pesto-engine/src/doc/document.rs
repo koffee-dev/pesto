@@ -239,6 +239,7 @@ impl Document {
                     opacity: l.props.opacity,
                     blend: l.props.blend,
                     mask: if l.props.mask_enabled { l.mask.as_ref() } else { None },
+                    clipped: l.props.clipped,
                 })
             })
             .collect()
