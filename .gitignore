@@ -11,3 +11,4 @@ app/androidApp/src/main/jniLibs/
 .superpowers/
 engine/pesto-engine/tests/golden/*.actual.png
 docs/research/screens/raw/
+docs/research/screens/web/

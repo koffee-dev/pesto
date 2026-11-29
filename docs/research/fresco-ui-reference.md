@@ -72,10 +72,67 @@ proportions on the MovinkPad (2200x1440, ~240 dpi).
 - **Paint inside toast**: blue pill "Paint inside on" / "Paint inside off" near the top right.
 - **Hidden-layer warning toast**: blue "Cannot edit paths on a hidden layer".
 
-## Still to capture
+## From Adobe's help screenshots (iPad 8.x, light theme; saved in `screens/web/`, git-ignored)
 
-Brush panel (categories and brush list), colour panel (wheel/sliders/palettes), tool-options
-popovers (size, flow, smoothing), eraser / smudge / transform / fill / type / eyedropper option
-strips, add-layer sub-menu, adjustments menu, mask menu, Help menu and gestures / Touch Shortcut
-maps, document settings dropdown, share/export, app settings tabs, home screen, new-document
-format picker, Touch Shortcut circle (bottom left, appears when enabled), full-screen mode.
+**Two layouts exist.** Windows 5.7 (the owner's install) puts tools in a left column on a dark
+theme. Current iPad Fresco (8.x) puts tools in a horizontal row in the top bar (home | undo redo |
+tools centred | share, settings, full-screen) on a light theme, with the tool-options strip
+floating on the left edge. Fresco also has an Appearance setting (light / dark).
+
+- **Brushes panel** (popover under the brush tool, drag handle on top): header "Brushes" + `...`
+  (manage brushes); current-brush card (icon, name in blue, stroke preview, star). Left column:
+  type dropdown (All / Pixel / Live / Vector / Library brushes), "Recent", section label
+  "PIXEL BRUSHES", categories (Basic, Charcoal, Comics, Dry media, FX, Ink, Lettering, Marker,
+  Mixer, Painting, Rakes, Sketching; selected = grey pill). Right column: "BASIC  8" header, then
+  cards each with the brush name and a stroke preview. Footer "+ Add brushes". The 8.1 redesign
+  adds Favorites (star, count) and Recent (clock, count) rows with counts and a segmented
+  All / Pixel / Live / Vector filter.
+- **Tool-option wells** (floating strip, drag handle): stacked pill wells, top half shows the value
+  ("7px", "54%", "51%"), bottom half the icon (size = target, flow = half-filled circle,
+  smoothing = wave); then Paint Inside and Brush settings icons. Pressing a well shows a vertical
+  slider beside it plus a "Brush size [7]" box with a live size preview. Undo/redo can also live
+  at the strip's bottom.
+- **Colour panel** (popover): "Color" title; three accordion sections: Color Wheel (hue ring
+  around an SB square, small fg/bg chips, opacity bar with checkerboard and "100%"), HSB Sliders
+  (Hue / Saturation / Brightness rows with numeric fields and gradient tracks, `...` for RGB),
+  Recent (`+` add swatch, then colour squares).
+- **Home screen**: left nav (Home, Learn, Discover, What's New; FILES: Your files, Shared with you,
+  Deleted; bottom: "+ Create new", "Import and open"). Main: "Start a new document" card with
+  4 tiles (New drawing, Custom size, Start from your content, Follow a tutorial) on a painterly
+  gradient; "Recent" grid of document cards (thumbnail on grey, name, date, `...`).
+- **Help menu** (from settings gear > Help): Browse all tutorials, Take the tour | View gestures,
+  Touch Shortcut, Keyboard shortcuts | Online help, Support forum, Suggest a feature.
+- **Touch shortcut map** (dialog): columns TOOL / PRIMARY / SECONDARY; e.g. Pixel brush - Erase
+  with brush - None; Live brush - Paint with clear color - None; Vector brush - Erase with brush -
+  Trim Strokes.
+- **Share menu**: Quick export; Share for collaboration (omit) | Export image (All image formats),
+  Export motion (GIF, MP4, and more), Export timelapse | Photoshop / Illustrator / Premiere (omit).
+- **Motion**: frame scrubber bar across the bottom, frame strip ("1/24", `+`), bar with Play all,
+  Path, Settings.
+- **Pixel brush settings** (iPad): preview pad, name + size, Blend mode dropdown, Pressure
+  dynamics >, Velocity dynamics >, Stylus pressure button, reset.
+- **Layer actions** (iPad 8.x): Add layer, Hide layer, Delete layer | Select multiple, Duplicate,
+  Copy, Cut | Create empty mask, Mask layer contents, Lock layer | Convert to pixel layer,
+  Merge down.
+- **Precision panel** (grid icon, docked right): accordion Snapping, Grids, Create perspective
+  grid, Symmetry (toggle; Reflective presets x7, Rotational presets x6 as icon tiles; Move guides
+  toggle + reset), Drawing aids (toggle). Guides draw in teal.
+- **Fill tool options**: a "Margin" well with numeric box (255) and vertical slider.
+- **Touch Shortcut**: translucent circle (about 76 px) near the bottom-left of the canvas.
+
+## App settings (structure from the install's views and help pages; no screenshot found)
+
+General: Interface (tool controls left/right, appearance, East Asian type, auto colour palette),
+Canvas, Brushes (brush preview indicator: off / outline / brush stamp), Quick export (file
+format), Timelapse, Restore (reset learn content). Input: Stylus (pressure curve editor with
+presets, nodes and a test pad; pen double-tap / button action), Touch (finger settings: draw vs
+gestures only, Touch Shortcut on/off, two- and three-finger tap undo/redo, long-press eyedropper
++ duration, snap to shape, snapline). Account (local storage: clear brush cache), About, Help,
+Experimental.
+
+## Still to capture (Windows look)
+
+Windows-specific visuals for: brush panel, colour panel, eraser / smudge / transform / type /
+eyedropper option strips, add-layer and adjustment menus, gestures sheet, document settings
+dropdown, app settings tabs, home screen and format picker. Structure is known for all of these;
+only exact Windows styling is missing.
