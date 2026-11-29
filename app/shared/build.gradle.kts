@@ -41,6 +41,7 @@ kotlin {
             implementation(compose.foundation)
             implementation(compose.material3)
             implementation(compose.ui)
+            implementation(compose.components.resources)
             implementation(libs.coroutines.core)
             implementation(libs.serialization.json)
         }
@@ -63,7 +64,11 @@ kotlin {
             }
         }
         val desktopTest by getting {
-            dependencies { implementation(kotlin("test-junit")) }
+            dependencies {
+                implementation(kotlin("test-junit"))
+                @OptIn(org.jetbrains.compose.ExperimentalComposeLibrary::class)
+                implementation(compose.uiTest)
+            }
         }
     }
 }
@@ -73,6 +78,11 @@ tasks.withType<Test>().configureEach {
         dependsOn(cargoBuildDesktop)
         systemProperty("java.library.path", desktopNativeDir.absolutePath)
     }
+}
+
+compose.resources {
+    packageOfResClass = "pesto.res"
+    publicResClass = false
 }
 
 compose.desktop {
