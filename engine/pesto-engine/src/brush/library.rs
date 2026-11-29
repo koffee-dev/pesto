@@ -36,12 +36,16 @@ impl Library {
     pub fn load_dir(dir: &Path) -> Self {
         let mut lib = Self::builtin();
         let mut files: Vec<PathBuf> = std::fs::read_dir(dir)
-            .map(|rd| rd.filter_map(|e| e.ok().map(|e| e.path())).filter(|p| p.extension().is_some_and(|x| x == "pbrush")).collect())
+            .map(|rd| rd.filter_map(|e| e.ok().map(|e| e.path())).filter(|p| p.extension().is_some_and(|x| x == "pbrush" || x == "abr")).collect())
             .unwrap_or_default();
         files.sort();
         for f in files {
             // A damaged archive must not take the rest of the library down with it.
-            let _ = lib.load_archive(&f);
+            if f.extension().is_some_and(|x| x == "abr") {
+                let _ = lib.load_abr(&f);
+            } else {
+                let _ = lib.load_archive(&f);
+            }
         }
         lib
     }
@@ -67,6 +71,34 @@ impl Library {
         self.presets.retain(|p| p.id != preset.id);
         self.presets.push(preset);
         Ok(())
+    }
+
+    /// Loads a Photoshop `.abr` file: presets `abr.<file stem>.<n>` in category `<file stem>`.
+    /// Returns the ids added.
+    pub fn load_abr(&mut self, path: &Path) -> Result<Vec<String>, String> {
+        let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+        let brushes = super::abr::parse_abr(&bytes).map_err(|e| e.to_string())?;
+        let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "Imported".into());
+        let slug: String = stem.chars().map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '_' }).collect();
+        let mut ids = Vec::new();
+        for (n, b) in brushes.into_iter().enumerate() {
+            let id = format!("abr.{slug}.{n}");
+            let mut preset = b.preset;
+            preset.id = id.clone();
+            preset.category = stem.clone();
+            if let Some(img) = b.tip {
+                let name = format!("{id}.png");
+                self.tips.retain(|(t, _)| *t != name);
+                self.tips.push((name.clone(), img));
+                preset.tip = TipShape::Bitmap { image: name };
+            } else if matches!(preset.tip, TipShape::Bitmap { .. }) {
+                preset.tip = TipShape::Round { hardness: 1.0 };
+            }
+            self.presets.retain(|p| p.id != id);
+            self.presets.push(preset);
+            ids.push(id);
+        }
+        Ok(ids)
     }
 
     /// Adds `preset`, replacing any preset with the same id.

@@ -1,3 +1,4 @@
+pub mod abr;
 pub mod dynamics;
 pub mod library;
 pub mod model;

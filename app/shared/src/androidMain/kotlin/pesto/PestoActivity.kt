@@ -38,7 +38,7 @@ open class PestoActivity : ComponentActivity() {
         uri ?: return@registerForActivityResult
         val name = contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
             ?.use { c -> if (c.moveToFirst()) c.getString(0) else null } ?: "imported.pbrush"
-        if (!name.endsWith(".pbrush", ignoreCase = true)) return@registerForActivityResult
+        if (!name.endsWith(".pbrush", ignoreCase = true) && !name.endsWith(".abr", ignoreCase = true)) return@registerForActivityResult
         val dest = File(cacheDir, name)
         contentResolver.openInputStream(uri)?.use { input -> dest.outputStream().use { input.copyTo(it) } }
         callback(dest.path)

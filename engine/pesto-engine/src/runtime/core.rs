@@ -630,7 +630,12 @@ impl Core {
             }
             None => path.to_path_buf(),
         };
-        if let Err(e) = self.library.load_archive(&source) {
+        let loaded = if source.extension().is_some_and(|x| x.eq_ignore_ascii_case("abr")) {
+            self.library.load_abr(&source).map(|_| ())
+        } else {
+            self.library.load_archive(&source)
+        };
+        if let Err(e) = loaded {
             return self.error(format!("cannot read brush file: {e}"));
         }
         // New tip and grain images: rebuild the atlases.

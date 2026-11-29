@@ -106,7 +106,7 @@ fun main() = application {
                 },
                 pickBrushFile = { onPicked ->
                     val dialog = FileDialog(window, "Add brushes", FileDialog.LOAD).apply {
-                        setFilenameFilter { _, name -> name.lowercase().endsWith(".pbrush") }
+                        setFilenameFilter { _, name -> name.lowercase().let { it.endsWith(".pbrush") || it.endsWith(".abr") } }
                         isVisible = true
                     }
                     dialog.file?.let { onPicked(File(dialog.directory, it).path) }

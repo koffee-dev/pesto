@@ -96,7 +96,7 @@ pub enum Command {
     RequestLayers,
     /// Renames the open document's file (and its journal); emits `DocumentOpened` with the new path.
     RenameDocument(String),
-    /// "Add brushes": loads a `.pbrush` file into the library (copied into the brushes directory
+    /// "Add brushes": loads a `.pbrush` or Photoshop `.abr` file into the library (copied into the brushes directory
     /// when there is one) and answers with `Event::Brushes`.
     ImportBrushes(PathBuf),
     /// Brush settings "Try this brush": draws `samples` (pad px) with the current brush onto a

@@ -36,7 +36,7 @@ class AppHost(
     /** Lets the user pick an image; calls back with a readable file path, or never if cancelled. */
     val pickImage: (onPicked: (String) -> Unit) -> Unit,
     val screenSize: Pair<Int, Int>,
-    /** Lets the user pick a `.pbrush` file; calls back with a readable path, or never if cancelled. */
+    /** Lets the user pick a `.pbrush` or Photoshop `.abr` file; calls back with a readable path, or never if cancelled. */
     val pickBrushFile: (onPicked: (String) -> Unit) -> Unit,
     /** Settings > Experimental: input recordings and the device report. */
     val experimental: ExperimentalHost,
