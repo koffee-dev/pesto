@@ -149,6 +149,62 @@ impl TileGrid {
         }
     }
 
+    /// Reads whole tiles (tightly packed, TILE x TILE) with a single GPU round trip; `None` for
+    /// tiles that don't exist.
+    pub fn read_tiles(&self, gpu: &GpuContext, keys: &[TileKey]) -> Vec<Option<Vec<u8>>> {
+        let bpp = bytes_per_pixel(self.format) as usize;
+        let row = TILE as usize * bpp;
+        let padded = row.div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT as usize) * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT as usize;
+        let tile_bytes = padded * TILE as usize;
+        let present: Vec<(usize, &Tile)> = keys.iter().enumerate().filter_map(|(i, k)| self.tiles.get(k).map(|t| (i, t))).collect();
+        let mut out = vec![None; keys.len()];
+        if present.is_empty() {
+            return out;
+        }
+        let buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("tiles readback"),
+            size: (tile_bytes * present.len()) as u64,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut enc = gpu.device.create_command_encoder(&Default::default());
+        for (slot, (_, tile)) in present.iter().enumerate() {
+            enc.copy_texture_to_buffer(
+                tile.texture.as_image_copy(),
+                wgpu::TexelCopyBufferInfo {
+                    buffer: &buffer,
+                    layout: wgpu::TexelCopyBufferLayout { offset: (slot * tile_bytes) as u64, bytes_per_row: Some(padded as u32), rows_per_image: None },
+                },
+                wgpu::Extent3d { width: TILE, height: TILE, depth_or_array_layers: 1 },
+            );
+        }
+        gpu.queue.submit([enc.finish()]);
+        buffer.slice(..).map_async(wgpu::MapMode::Read, |r| r.expect("map tiles readback"));
+        gpu.wait_idle();
+        let mapped = buffer.slice(..).get_mapped_range().expect("mapped tiles readback");
+        for (slot, (i, _)) in present.iter().enumerate() {
+            let mut bytes = Vec::with_capacity(row * TILE as usize);
+            for y in 0..TILE as usize {
+                let start = slot * tile_bytes + y * padded;
+                bytes.extend_from_slice(&mapped[start..start + row]);
+            }
+            out[*i] = Some(bytes);
+        }
+        out
+    }
+
+    /// Replaces a whole tile with tightly packed pixels.
+    pub fn write_tile(&mut self, gpu: &GpuContext, key: TileKey, bytes: &[u8]) {
+        let bpp = bytes_per_pixel(self.format);
+        let tile = self.get_or_alloc(gpu, key);
+        gpu.queue.write_texture(
+            tile.texture.as_image_copy(),
+            bytes,
+            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(TILE * bpp), rows_per_image: None },
+            wgpu::Extent3d { width: TILE, height: TILE, depth_or_array_layers: 1 },
+        );
+    }
+
     /// Reads back `rect` as tightly packed pixels; missing tiles and off-canvas areas read as zero.
     pub fn read_rgba8(&self, gpu: &GpuContext, rect: IRect) -> Vec<u8> {
         let bpp = bytes_per_pixel(self.format) as usize;
