@@ -31,13 +31,22 @@ pub enum ActionKind {
     Rename,
 }
 
+/// A vector-data change carried by a journal entry.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub enum VectorEdit {
+    /// Strokes appended by the action (small per-stroke blobs, not the whole layer history).
+    Add(Vec<super::vector::VectorStroke>),
+    /// The layer's whole stroke list after the action (`None` = no longer a vector layer).
+    Replace(Option<Vec<super::vector::VectorStroke>>),
+}
+
 pub struct JournalEntry {
     pub action: ActionKind,
     pub structure: DocStructure,
     /// Tile contents after the action as PNG; `None` = the tile no longer exists.
     pub tiles: Vec<(LayerId, TileKey, Option<Vec<u8>>)>,
-    /// Stroke lists after the action, for vector layers that changed.
-    pub vectors: Vec<(LayerId, Option<Vec<super::vector::VectorStroke>>)>,
+    /// Vector-data edits after the action.
+    pub vectors: Vec<(LayerId, VectorEdit)>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -72,14 +81,14 @@ pub struct RawEntry {
     pub structure: DocStructure,
     /// Raw RGBA tile bytes after the action; `None` = the tile no longer exists.
     pub tiles: Vec<(LayerId, TileKey, Option<Vec<u8>>)>,
-    /// Stroke lists after the action, for the vector layers that changed.
-    pub vectors: Vec<(LayerId, Option<Vec<super::vector::VectorStroke>>)>,
+    /// Stroke lists after the action, for vector layers that changed.
+    pub vectors: Vec<(LayerId, VectorEdit)>,
 }
 
 impl RawEntry {
     /// Records the current structure, the current contents of `tiles` (one GPU round trip per layer)
-    /// and the stroke lists of `vector_layers`.
-    pub fn capture(doc: &Document, gpu: &GpuContext, action: ActionKind, tiles: &[(LayerId, TileKey)], vector_layers: &[LayerId]) -> Self {
+    /// and the given `vectors` edits.
+    pub fn capture(doc: &Document, gpu: &GpuContext, action: ActionKind, tiles: &[(LayerId, TileKey)], vectors: Vec<(LayerId, VectorEdit)>) -> Self {
         let mut out = Vec::with_capacity(tiles.len());
         let mut by_layer: Vec<(LayerId, Vec<TileKey>)> = Vec::new();
         for &(l, k) in tiles {
@@ -95,14 +104,13 @@ impl RawEntry {
             };
             out.extend(keys.into_iter().zip(data).map(|(k, b)| (layer, k, b)));
         }
-        let vectors = vector_layers.iter().filter_map(|id| doc.layer(*id).map(|l| (*id, l.vector.clone()))).collect();
         Self { action, structure: doc.structure(), tiles: out, vectors }
     }
 }
 
 impl JournalEntry {
     pub fn capture(doc: &Document, gpu: &GpuContext, action: ActionKind, tiles: &[(LayerId, TileKey)]) -> Self {
-        Self::from_raw(RawEntry::capture(doc, gpu, action, tiles, &[]))
+        Self::from_raw(RawEntry::capture(doc, gpu, action, tiles, Vec::new()))
     }
 
     pub fn from_raw(raw: RawEntry) -> Self {
@@ -113,8 +121,8 @@ impl JournalEntry {
     fn to_payload(&self) -> Vec<u8> {
         let mut vector_json = Vec::new();
         let mut vector_headers = Vec::new();
-        for (layer, strokes) in &self.vectors {
-            let json = serde_json::to_vec(strokes).expect("vector strokes serialise");
+        for (layer, edit) in &self.vectors {
+            let json = serde_json::to_vec(edit).expect("vector edit serialises");
             vector_headers.push(VectorHeader { layer: *layer, len: json.len() as u32 });
             vector_json.extend_from_slice(&json);
         }
@@ -160,7 +168,7 @@ impl JournalEntry {
         for v in header.vectors {
             let bytes = payload.get(at..at + v.len as usize)?;
             at += v.len as usize;
-            vectors.push((v.layer, serde_json::from_slice::<Option<Vec<super::vector::VectorStroke>>>(bytes).ok()?));
+            vectors.push((v.layer, serde_json::from_slice::<VectorEdit>(bytes).ok()?));
         }
         Some(Self { action: header.action, structure: header.structure, tiles, vectors })
     }
@@ -176,9 +184,12 @@ impl JournalEntry {
                 }
             }
         }
-        for (layer, strokes) in &self.vectors {
+        for (layer, edit) in &self.vectors {
             if let Some(l) = doc.layer_mut(*layer) {
-                l.vector = strokes.clone();
+                match edit {
+                    VectorEdit::Add(strokes) => l.vector.get_or_insert_with(Vec::new).extend(strokes.clone()),
+                    VectorEdit::Replace(strokes) => l.vector = strokes.clone(),
+                }
             }
         }
         Ok(())

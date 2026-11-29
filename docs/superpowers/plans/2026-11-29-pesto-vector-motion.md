@@ -48,8 +48,9 @@ Tests: `LayerStripTest` (14), `LayersUiTest` (15), `EditorChromeTest` (15), plus
   through the existing GPU dab pipeline into the layer's raster cache. The stroke's opacity is
   applied once at merge time, so overlaps never darken. This keeps the pixel pipeline untouched and
   makes the stored strokes re-renderable at another resolution later.
-- **Live preview**: while a vector stroke is in progress the path is re-rendered every frame into
-  the predictor buffer, so it behaves like a normal stroke until lift-off.
+- **Live preview**: while a vector stroke is in progress, only the new tail of the path is fed to an
+  incremental live renderer as samples arrive; nothing is rebuilt per frame. The final stroke is
+  re-rendered once on lift-off (with its taper), so drawing cost stays flat.
 - **Auto layer routing** (Fresco): a vector brush on a pixel layer creates a vector layer above it;
   a pixel brush on a vector layer creates a pixel layer above it.
 - **Vector eraser**: with a vector layer active, the Eraser (or Touch-Shortcut erase) removes whole
@@ -57,10 +58,17 @@ Tests: `LayerStripTest` (14), `LayersUiTest` (15), `EditorChromeTest` (15), plus
 - **Convert to pixel layer** (Layer actions) bakes the raster and drops the curves; undo restores
   the editable strokes and re-renders.
 - **Persistence**: `layers/<id>/vector.json` in `.pesto` files; `has_vector` in the layer metadata.
-  Journal entries carry the changed layers' stroke lists, and journal replay re-renders vector
-  rasters. Undo/redo store the whole stroke list and re-render (cheap for typical stroke counts).
+  Journal entries carry append-only stroke deltas (one small blob per new stroke, full replacement
+  only for erase/clear/convert/undo), and journal replay re-renders vector rasters. Undo/redo use
+  per-stroke add/remove records, not whole-list copies, so memory stays linear in the drawn strokes.
+- **Performance**: pen-up rasterises only the new stroke on top of the existing cache (it no longer
+  replays the layer's whole stroke history), and undo/journal metadata no longer clone the whole
+  layer. `tests/vector.rs` includes an `#[ignore]` benchmark: 60 strokes commit at roughly 0.4 ms
+  each in a debug build after the first one (the first pays GPU/layer setup).
 - Clear, Duplicate, Delete, masks, blend modes, clipping and groups all work on vector layers
   through the same raster cache.
+- The Vector brushes tool is its own selectable tool; its Brushes panel lists only vector presets
+  and the type dropdown switches between Pixel and Vector libraries (Fresco separates them).
 
 ### Still missing (next vector increments)
 
@@ -71,8 +79,9 @@ Tests: `LayerStripTest` (14), `LayersUiTest` (15), `EditorChromeTest` (15), plus
   at document resolution; the data is ready for a view/export-resolution renderer).
 - Copy/cut a vector layer copies its raster, not its curves (paste becomes a pixel layer).
 
-Tests: `tests/vector.rs` (6 engine end-to-end tests: creation, routing, undo/redo, eraser, convert +
-undo, save/reopen as editable vectors) plus geometry unit tests in `doc/vector.rs` and
+Tests: `tests/vector.rs` (9 engine end-to-end tests: creation, routing, undo/redo, eraser + undo
+order, convert + undo, save/reopen, live preview before pen-up, crash-journal recovery; plus an
+`#[ignore]` commit-time benchmark) and geometry unit tests in `doc/vector.rs` /
 `stroke/vector.rs`.
 
 ## 3. Basic Motion

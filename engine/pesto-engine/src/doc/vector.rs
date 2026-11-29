@@ -125,7 +125,17 @@ const MAX_DABS: usize = 60_000;
 /// the ends. Colour alpha is 1 here; [`VectorStroke::opacity`] carries it (the renderer applies the
 /// stroke opacity once at merge time, so overlapping dabs never darken).
 pub fn dabs(stroke: &VectorStroke) -> Vec<DabParams> {
-    let dense = densify(&stroke.points);
+    dabs_inner(&stroke.points, &stroke.style, stroke.size_px, stroke.color, true)
+}
+
+/// Dabs for the live preview of a stroke still being drawn: no taper (the final stroke is rendered
+/// with it on lift-off, so the ends do not jump while the path is still growing).
+pub fn preview_dabs(points: &[VectorPoint], style: &VectorStyle, size: f32, color: [f32; 4]) -> Vec<DabParams> {
+    dabs_inner(points, style, size, color, false)
+}
+
+fn dabs_inner(points: &[VectorPoint], style: &VectorStyle, size: f32, color: [f32; 4], tapered: bool) -> Vec<DabParams> {
+    let dense = densify(points);
     if dense.is_empty() {
         return Vec::new();
     }
@@ -134,11 +144,14 @@ pub fn dabs(stroke: &VectorStroke) -> Vec<DabParams> {
         cum[i] = cum[i - 1] + (dense[i].0 - dense[i - 1].0).length();
     }
     let total = cum.last().copied().unwrap_or(0.0);
-    let angle = stroke.style.angle_deg.to_radians();
-    let roundness = stroke.style.roundness.clamp(0.02, 1.0);
+    let angle = style.angle_deg.to_radians();
+    let roundness = style.roundness.clamp(0.02, 1.0);
     let mut out = Vec::with_capacity((total.max(1.0) / MIN_DAB_GAP_PX) as usize + 2);
-    let emit = |out: &mut Vec<DabParams>, pos: Vec2, pressure: f32, d: f32| {
-        let diameter = stroke.width_at(pressure) * taper_at(d, total, stroke.style.begin_taper, stroke.style.end_taper);
+    let push = |pos: Vec2, pressure: f32, d: f32, out: &mut Vec<DabParams>| {
+        let mut diameter = width_at(style, size, pressure);
+        if tapered {
+            diameter *= taper_at(d, total, style.begin_taper, style.end_taper);
+        }
         out.push(DabParams {
             pos,
             diameter: diameter.max(0.1),
@@ -146,40 +159,40 @@ pub fn dabs(stroke: &VectorStroke) -> Vec<DabParams> {
             roundness,
             flow: 1.0,
             opacity_scale: 1.0,
-            color: [stroke.color[0], stroke.color[1], stroke.color[2], 1.0],
+            color: [color[0], color[1], color[2], 1.0],
             texture_depth: 0.0,
         });
     };
     if dense.len() == 1 {
-        emit(&mut out, dense[0].0, dense[0].1, 0.0);
+        push(dense[0].0, dense[0].1, 0.0, &mut out);
         return out;
     }
+    // Walk the densified path once, emitting a dab exactly every `next` px. (The previous version
+    // stepped in 0.25 px increments, which cost 4x the work on every re-render.)
     let mut next = 0.0f32;
-    for i in 0..dense.len() - 1 {
-        let (a, pa) = dense[i];
-        let (b, pb) = dense[i + 1];
+    for i in 1..dense.len() {
+        let (a, pa) = dense[i - 1];
+        let (b, pb) = dense[i];
         let seg = (b - a).length();
         if seg <= f32::EPSILON {
             continue;
         }
-        let mut s = 0.0f32;
-        while s < seg {
-            let distance = cum[i] + s;
-            if distance >= next {
-                let t = s / seg;
-                emit(&mut out, a + (b - a) * t, pa + (pb - pa) * t, distance);
-                let diameter = stroke.width_at(pa + (pb - pa) * t);
-                next = distance + (diameter * DAB_SPACING_FRAC).max(MIN_DAB_GAP_PX);
-                if out.len() >= MAX_DABS {
-                    return out;
-                }
+        while next <= cum[i] {
+            let t = ((next - cum[i - 1]) / seg).clamp(0.0, 1.0);
+            let pressure = pa + (pb - pa) * t;
+            push(a + (b - a) * t, pressure, next, &mut out);
+            let diameter = width_at(style, size, pressure);
+            next += (diameter * DAB_SPACING_FRAC).max(MIN_DAB_GAP_PX);
+            if out.len() >= MAX_DABS {
+                return out;
             }
-            s += MIN_DAB_GAP_PX * 0.5;
         }
     }
     // The end of the stroke always gets a dab, so the taper finishes at the last knot.
     if let Some(&(pos, p)) = dense.last() {
-        emit(&mut out, pos, p, total);
+        if out.last().is_none_or(|d| (d.pos - pos).length() > 0.5) {
+            push(pos, p, total, &mut out);
+        }
     }
     out
 }

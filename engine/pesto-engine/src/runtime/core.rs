@@ -5,7 +5,7 @@ use super::commands::{BrushSummary, Command, EngineConfig, Event, LayerCommand, 
 use crate::brush::library::Library;
 use crate::brush::{BrushPreset, DabBlend, DabParams, DynamicsEval, StrokeParams, TipShape};
 use crate::doc::file::{self, FileError};
-use crate::doc::journal::{ActionKind, Journal, JournalWriter, RawEntry};
+use crate::doc::journal::{ActionKind, Journal, JournalWriter, RawEntry, VectorEdit};
 use crate::doc::undo::{capture_tiles, UndoRecord, UndoStack};
 use crate::doc::vector::{self, VectorPoint, VectorStroke};
 use crate::doc::{BlendMode, Document, EditTarget, Layer, LayerId, LayerKind, Motion, Playback};
@@ -76,6 +76,8 @@ struct ActiveVector {
     fixed: Option<f32>,
     eraser: bool,
     last_pressure: f32,
+    /// Builder knots already fed to the live preview renderer.
+    emitted: usize,
 }
 
 struct DocState {
@@ -101,6 +103,8 @@ pub struct Core {
     library: Library,
     renderer: StrokeRenderer,
     predictor: StrokeRenderer,
+    /// Incremental live preview of the vector stroke in progress (appended per sample batch).
+    vector_live: StrokeRenderer,
     /// Offscreen renderer for brush-card previews (created on first use).
     preview: Option<StrokeRenderer>,
     /// "Try this brush" pad image.
@@ -140,6 +144,7 @@ impl Core {
         let library = config.brushes_dir.as_deref().map(Library::load_dir).unwrap_or_else(Library::builtin);
         let renderer = StrokeRenderer::new(&gpu, atlas_for(&gpu, &library));
         let predictor = StrokeRenderer::new(&gpu, atlas_for(&gpu, &library));
+        let vector_live = StrokeRenderer::new(&gpu, atlas_for(&gpu, &library));
         let medium = PressureCurve::preset(PressurePreset::Medium);
         Self {
             config,
@@ -147,6 +152,7 @@ impl Core {
             doc: None,
             renderer,
             predictor,
+            vector_live,
             preview: None,
             pad: None,
             clipboard: None,
@@ -677,6 +683,7 @@ impl Core {
         // New tip and grain images: rebuild the atlases.
         self.renderer = StrokeRenderer::new(&self.gpu, atlas_for(&self.gpu, &self.library));
         self.predictor = StrokeRenderer::new(&self.gpu, atlas_for(&self.gpu, &self.library));
+        self.vector_live = StrokeRenderer::new(&self.gpu, atlas_for(&self.gpu, &self.library));
         self.preview = None;
         self.handle(Command::RequestBrushes);
     }
@@ -732,13 +739,13 @@ impl Core {
 
     /// Queues a journal entry (state after the action) and compacts when the journal is large.
     fn journal(&mut self, action: ActionKind, tiles: &[(LayerId, TileKey)]) {
-        self.journal_with_vectors(action, tiles, &[]);
+        self.journal_with_vectors(action, tiles, Vec::new());
     }
 
-    /// As [`Self::journal`], also recording the stroke lists of `vector_layers`.
-    fn journal_with_vectors(&mut self, action: ActionKind, tiles: &[(LayerId, TileKey)], vector_layers: &[LayerId]) {
+    /// As [`Self::journal`], also recording the given vector-data edits.
+    fn journal_with_vectors(&mut self, action: ActionKind, tiles: &[(LayerId, TileKey)], vectors: Vec<(LayerId, VectorEdit)>) {
         let Some(d) = &mut self.doc else { return };
-        let raw = RawEntry::capture(&d.doc, &self.gpu, action, tiles, vector_layers);
+        let raw = RawEntry::capture(&d.doc, &self.gpu, action, tiles, vectors);
         let bytes: u64 = raw.tiles.iter().map(|t| t.2.as_ref().map_or(0, |b| b.len() as u64)).sum();
         // Fast PNG compression roughly halves tile data.
         d.journal_estimate += bytes / 2 + JOURNAL_ENTRY_OVERHEAD;
@@ -834,7 +841,7 @@ impl Core {
         self.commit_vector();
         let Some(d) = &mut self.doc else { return };
         let mut tiles = Vec::new();
-        let mut vector_layers: Vec<LayerId> = Vec::new();
+        let mut vector_edits: Vec<(LayerId, VectorEdit)> = Vec::new();
         let is_cut = matches!(lc, LayerCommand::Cut { .. });
         let action = match lc {
             LayerCommand::Add => {
@@ -870,7 +877,7 @@ impl Core {
                 layer.kind = crate::doc::LayerKind::Pixel;
                 layer.vector = None;
                 d.undo.push(UndoRecord::Convert { id, kind: old_kind, strokes: old_strokes });
-                vector_layers.push(id);
+                vector_edits.push((id, VectorEdit::Replace(None)));
                 ActionKind::LayerProps
             }
             LayerCommand::Delete { id } => {
@@ -1064,9 +1071,9 @@ impl Core {
                 };
                 let _ = d.doc.set_props(new_id, props);
                 if let Some(layer) = d.doc.layer_mut(new_id) {
-                    layer.vector = strokes;
-                    if layer.vector.is_some() {
-                        vector_layers.push(new_id);
+                    layer.vector = strokes.clone();
+                    if let Some(v) = &strokes {
+                        vector_edits.push((new_id, VectorEdit::Replace(Some(v.clone()))));
                     }
                 }
                 if let Some(grid) = d.doc.layer_mut(new_id).and_then(|l| l.pixels.as_mut()) {
@@ -1254,13 +1261,14 @@ impl Core {
                 let keys: Vec<TileKey> = grid.keys().copied().collect();
                 let before = capture_tiles(&self.gpu, grid, keys.iter().copied());
                 grid.clear();
-                if let Some(l) = d.doc.layer_mut(id) {
-                    if l.vector.is_some() {
-                        l.vector = Some(Vec::new());
-                        vector_layers.push(id);
-                    }
+                let old_strokes = d.doc.layer_mut(id).and_then(|l| l.vector.clone());
+                let mut records = vec![UndoRecord::Pixels { layer: id, tiles: before }];
+                if let Some(strokes) = old_strokes {
+                    d.doc.layer_mut(id).expect("checked").vector = Some(Vec::new());
+                    records.push(UndoRecord::Vector { id, strokes: Some(strokes) });
+                    vector_edits.push((id, VectorEdit::Replace(Some(Vec::new()))));
                 }
-                d.undo.push(UndoRecord::Pixels { layer: id, tiles: before });
+                d.undo.push(if records.len() == 1 { records.pop().expect("one") } else { UndoRecord::Group(records) });
                 d.compositor.invalidate(keys.iter().copied());
                 tiles = keys.into_iter().map(|k| (id, k)).collect();
                 ActionKind::LayerClear
@@ -1270,7 +1278,7 @@ impl Core {
             d.doc.focus_current_frame();
         }
         d.compositor.invalidate_all();
-        self.journal_with_vectors(action, &tiles, &vector_layers);
+        self.journal_with_vectors(action, &tiles, vector_edits);
         self.emit_layers();
         self.emit_undo_state();
     }
@@ -1292,7 +1300,12 @@ impl Core {
                 d.compositor.invalidate(changed.tiles.iter().map(|(_, k)| *k));
             }
         }
-        self.journal_with_vectors(if undo { ActionKind::Undo } else { ActionKind::Redo }, &changed.tiles, &changed.vectors);
+        let vector_edits: Vec<(LayerId, VectorEdit)> = changed
+            .vectors
+            .iter()
+            .filter_map(|id| self.doc.as_ref().and_then(|d| d.doc.layer(*id)).map(|l| (*id, VectorEdit::Replace(l.vector.clone()))))
+            .collect();
+        self.journal_with_vectors(if undo { ActionKind::Undo } else { ActionKind::Redo }, &changed.tiles, vector_edits);
         self.emit_layers();
         self.emit_document_info();
         self.emit_undo_state();
@@ -1346,6 +1359,7 @@ impl Core {
             StrokePhase::Cancel => {
                 self.renderer.cancel();
                 self.predictor.cancel();
+                self.vector_live.cancel();
                 self.stroke = None;
                 self.vector = None;
                 self.rejected = false;
@@ -1451,6 +1465,11 @@ impl Core {
         }
         let fixed = matches!(tool, ToolKind::Mouse | ToolKind::Finger).then_some(self.fixed_pressure);
         self.stroke = None;
+        if !eraser {
+            // Live preview is built incrementally as samples arrive (never rebuilt per frame).
+            let opacity = self.brush.opacity * self.color[3];
+            self.vector_live.begin(&self.gpu, d.doc.size, DabBlend::Normal, opacity, false);
+        }
         self.vector = Some(ActiveVector {
             layer,
             builder: VectorBuilder::new(if eraser { 0.0 } else { self.brush.smoothing }),
@@ -1462,6 +1481,7 @@ impl Core {
             fixed,
             eraser,
             last_pressure: 0.0,
+            emitted: 0,
         });
         true
     }
@@ -1469,6 +1489,8 @@ impl Core {
     fn add_samples(&mut self, samples: &[InputSample], predicted: Vec<InputSample>) {
         if self.vector.is_some() {
             let lut = &self.lut;
+            let gpu = &self.gpu;
+            let live = &mut self.vector_live;
             let vector = self.vector.as_mut().expect("checked");
             for s in samples {
                 vector.last_pressure = s.pressure;
@@ -1476,6 +1498,18 @@ impl Core {
                     vector.points.push(VectorPoint { x: s.pos.x, y: s.pos.y, pressure: 1.0 });
                 } else {
                     vector.builder.push(*s, lut, vector.fixed);
+                }
+            }
+            if !vector.eraser {
+                let points = vector.builder.points();
+                let n = points.len();
+                if n > vector.emitted {
+                    // Only the new tail of the path goes through the dab pipeline; the previous
+                    // preview dabs stay in `vector_live`.
+                    let start = vector.emitted.saturating_sub(1);
+                    let dabs = vector::preview_dabs(&points[start..], &vector.preset.vector.unwrap_or_default(), vector.size_px, vector.color);
+                    live.add_dabs(gpu, &dabs, TipRef::Round { hardness: 1.0 }, None);
+                    vector.emitted = n;
                 }
             }
             return;
@@ -1521,50 +1555,87 @@ impl Core {
     // ---- vector strokes ------------------------------------------------------------------
 
     /// Finishes a vector stroke or eraser path: changes the layer's stroke list, re-renders its
-    /// raster cache, records undo and journals the new stroke list.
+    /// raster cache, records undo and journals the new stroke data. Only the new stroke is
+    /// rasterised for an add, so pen-up cost is constant instead of growing with the layer.
     fn commit_vector(&mut self) {
         let Some(mut v) = self.vector.take() else { return };
+        self.vector_live.cancel();
         let Some(d) = &self.doc else { return };
-        let Some(before) = d.doc.layer(v.layer).and_then(|l| l.vector.clone()) else { return };
-        let mut after = before.clone();
-        let action = if v.eraser {
+        if d.doc.layer(v.layer).is_none() {
+            return;
+        }
+        if v.eraser {
             if v.points.is_empty() {
                 return;
             }
-            after.retain(|s| !vector::touched_by(s, &v.points, v.size_px * 0.5));
-            if after.len() == before.len() {
-                return;
-            }
-            ActionKind::LayerClear
-        } else {
-            let points = v.builder.finish(&self.lut, v.fixed);
-            if points.is_empty() {
-                return;
-            }
-            let id = self.next_seed;
-            self.next_seed += 1;
-            after.push(VectorStroke {
-                id,
-                brush: v.preset.id.clone(),
-                color: v.color,
-                size_px: v.size_px,
-                opacity: v.opacity,
-                points,
-                style: v.preset.vector.unwrap_or_default(),
-            });
-            ActionKind::Stroke
+            let (id, after) = {
+                let Some(d) = self.doc.as_mut() else { return };
+                let Some(l) = d.doc.layer_mut(v.layer) else { return };
+                let Some(vec) = l.vector.as_mut() else { return };
+                let mut removed = Vec::new();
+                let mut i = 0;
+                while i < vec.len() {
+                    if vector::touched_by(&vec[i], &v.points, v.size_px * 0.5) {
+                        removed.push((i, vec.remove(i)));
+                    } else {
+                        i += 1;
+                    }
+                }
+                if removed.is_empty() {
+                    return;
+                }
+                d.undo.push(UndoRecord::VectorRemove { id: v.layer, removed, applied: true });
+                (v.layer, vec.clone())
+            };
+            self.rasterize_vector(id);
+            self.journal_with_vectors(ActionKind::LayerClear, &[], vec![(id, VectorEdit::Replace(Some(after)))]);
+            self.emit_undo_state();
+            return;
+        }
+        let points = v.builder.finish(&self.lut, v.fixed);
+        if points.is_empty() {
+            return;
+        }
+        let id = self.next_seed;
+        self.next_seed += 1;
+        let stroke = VectorStroke {
+            id,
+            brush: v.preset.id.clone(),
+            color: v.color,
+            size_px: v.size_px,
+            opacity: v.opacity,
+            points,
+            style: v.preset.vector.unwrap_or_default(),
         };
         {
             let Some(d) = self.doc.as_mut() else { return };
             if let Some(l) = d.doc.layer_mut(v.layer) {
-                l.vector = Some(after);
+                let vector = l.vector.get_or_insert_with(Vec::new);
+                vector.push(stroke.clone());
+                // A copy for undo (one stroke, not the whole layer history).
+                let undo_stroke = vector.last().expect("just pushed").clone();
+                d.undo.push(UndoRecord::VectorAdd { id: v.layer, stroke: undo_stroke, present: true });
             }
-            d.undo.push(UndoRecord::Vector { id: v.layer, strokes: Some(before) });
         }
-        self.rasterize_vector(v.layer);
-        self.journal_with_vectors(action, &[], &[v.layer]);
-        self.emit_layers();
+        self.rasterize_stroke(v.layer, &stroke);
+        self.journal_with_vectors(ActionKind::Stroke, &[], vec![(v.layer, VectorEdit::Add(vec![stroke]))]);
         self.emit_undo_state();
+    }
+
+    /// Rasterises one new stroke on top of a vector layer's existing cache (constant pen-up cost).
+    fn rasterize_stroke(&mut self, layer: LayerId, stroke: &VectorStroke) {
+        let Some(d) = self.doc.as_mut() else { return };
+        let size = d.doc.size;
+        let dabs = vector::dabs(stroke);
+        if dabs.is_empty() {
+            return;
+        }
+        let Some(grid) = d.doc.grid_mut(layer) else { return };
+        self.renderer.begin(&self.gpu, size, DabBlend::Normal, stroke.opacity, false);
+        self.renderer.add_dabs(&self.gpu, &dabs, TipRef::Round { hardness: 1.0 }, None);
+        let touched: Vec<TileKey> = self.renderer.touched_tiles().into_iter().collect();
+        self.renderer.merge_into(&self.gpu, grid);
+        d.compositor.invalidate_active(touched.iter().copied());
     }
 
     /// Rebuilds a vector layer's raster cache from its stroke list (tile PNGs are only a cache;
@@ -1791,7 +1862,7 @@ impl Core {
         ids.insert(frame, gid);
         let mut copies: Vec<Layer> = Vec::with_capacity(range.len());
         let mut tiles: Vec<(LayerId, TileKey)> = Vec::new();
-        let mut vectors: Vec<LayerId> = Vec::new();
+        let mut vectors: Vec<(LayerId, VectorEdit)> = Vec::new();
         for src in &d.doc.layers[range.clone()] {
             let new_id = ids[&src.id];
             let parent = src.parent.and_then(|p| ids.get(&p).copied());
@@ -1828,8 +1899,8 @@ impl Core {
                     }
                 }
             }
-            if layer.vector.is_some() {
-                vectors.push(new_id);
+            if let Some(v) = &layer.vector {
+                vectors.push((new_id, VectorEdit::Replace(Some(v.clone()))));
             }
             copies.push(layer);
         }
@@ -1847,7 +1918,7 @@ impl Core {
             UndoRecord::Frame { id: gid, index: at, layers: None },
         ]));
         d.compositor.invalidate_all();
-        self.journal_with_vectors(ActionKind::LayerProps, &tiles, &vectors);
+        self.journal_with_vectors(ActionKind::LayerProps, &tiles, vectors);
         self.emit_layers();
         self.emit_motion();
         self.emit_undo_state();
@@ -2056,23 +2127,10 @@ impl Core {
         };
         let mut live: Vec<&StrokeRenderer> = Vec::new();
         if let Some(v) = &self.vector {
-            // Vector strokes preview live: re-render the path so far into the predictor buffer.
-            self.predictor.cancel();
-            if !v.eraser && !v.builder.points().is_empty() {
-                let preview = VectorStroke {
-                    id: 0,
-                    brush: v.preset.id.clone(),
-                    color: v.color,
-                    size_px: v.size_px,
-                    opacity: v.opacity,
-                    points: v.builder.points().to_vec(),
-                    style: v.preset.vector.unwrap_or_default(),
-                };
-                let dabs = vector::dabs(&preview);
-                self.predictor.begin(&self.gpu, d.doc.size, DabBlend::Normal, v.opacity, false);
-                self.predictor.add_dabs(&self.gpu, &dabs, TipRef::Round { hardness: 1.0 }, None);
+            // The live buffer was appended to as the stroke grew; no per-frame path rebuild.
+            if !v.eraser {
+                live.push(&self.vector_live);
             }
-            live.push(&self.predictor);
         } else if self.stroke.is_some() {
             live.push(&self.renderer);
             live.push(&self.predictor);

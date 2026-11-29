@@ -33,8 +33,13 @@ pub enum UndoRecord {
     Background([f32; 4]),
     /// A layer's whole mask to swap back in (`None` = no mask).
     Mask { id: LayerId, mask: Option<TileGrid> },
-    /// A vector layer's stroke list to swap back in; the raster cache is rebuilt from it.
+    /// A vector layer's whole stroke list to swap back in (clear / whole-frame edits).
     Vector { id: LayerId, strokes: Option<Vec<super::vector::VectorStroke>> },
+    /// One appended vector stroke; `present` is its state before this undo/redo step.
+    VectorAdd { id: LayerId, stroke: super::vector::VectorStroke, present: bool },
+    /// Vector strokes removed from a layer (eraser / clear), with their original indices so undo
+    /// puts them back in order.
+    VectorRemove { id: LayerId, removed: Vec<(usize, super::vector::VectorStroke)>, applied: bool },
     /// A layer's kind and stroke data to swap back in (Convert to pixel layer).
     Convert { id: LayerId, kind: super::document::LayerKind, strokes: Option<Vec<super::vector::VectorStroke>> },
     /// Motion settings to swap back in.
@@ -154,6 +159,35 @@ impl UndoRecord {
                     None => strokes,
                 };
                 (UndoRecord::Vector { id, strokes: old }, Changed { layers: vec![id], tiles: vec![], structure: true, vectors: vec![id] })
+            }
+            UndoRecord::VectorAdd { id, stroke, present } => {
+                let Some(l) = doc.layer_mut(id) else {
+                    return (UndoRecord::VectorAdd { id, stroke, present }, Changed::default());
+                };
+                let vec = l.vector.get_or_insert_with(Vec::new);
+                if present {
+                    vec.retain(|s| s.id != stroke.id);
+                } else {
+                    vec.push(stroke.clone());
+                }
+                (UndoRecord::VectorAdd { id, stroke, present: !present }, Changed { layers: vec![id], tiles: vec![], structure: true, vectors: vec![id] })
+            }
+            UndoRecord::VectorRemove { id, removed, applied } => {
+                let Some(l) = doc.layer_mut(id) else {
+                    return (UndoRecord::VectorRemove { id, removed, applied }, Changed::default());
+                };
+                let vec = l.vector.get_or_insert_with(Vec::new);
+                if applied {
+                    // Undo the eraser/clear: put the strokes back where they were.
+                    for (index, stroke) in &removed {
+                        vec.insert((*index).min(vec.len()), stroke.clone());
+                    }
+                } else {
+                    for (_, stroke) in &removed {
+                        vec.retain(|s| s.id != stroke.id);
+                    }
+                }
+                (UndoRecord::VectorRemove { id, removed, applied: !applied }, Changed { layers: vec![id], tiles: vec![], structure: true, vectors: vec![id] })
             }
             UndoRecord::Convert { id, kind, strokes } => {
                 let Some(l) = doc.layer_mut(id) else {

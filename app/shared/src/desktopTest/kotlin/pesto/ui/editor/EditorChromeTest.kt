@@ -28,6 +28,7 @@ class EditorChromeTest {
     private val state = EditorState(engine).apply {
         onEvent(EngineEvent.Brushes(listOf(
             BrushInfo("pesto.sketch.pencil", "Pencil", "Sketching", 5f, 1f, 1f, 25f),
+            BrushInfo("pesto.vector.round", "Round", "Vector", 10f, 1f, 1f, 40f, vector = true),
             BrushInfo("pesto.eraser.hard", "Hard Eraser", "Erasers", 30f, 1f, 1f, 20f),
         )))
         onEvent(EngineEvent.LayersChanged(listOf(layer(2, "Layer 2"), layer(1, "Background")), active = 2))
@@ -67,6 +68,28 @@ class EditorChromeTest {
         onNodeWithContentDescription("Pixel brushes").performClick()
         waitForIdle()
         assertEquals(Popover.Brushes, ui.popover)
+    }
+
+    @Test fun vectorBrushToolStaysSelectedAndListsVectorBrushes() = chrome {
+        onNodeWithContentDescription("Vector brushes").performClick()
+        waitForIdle()
+        assertEquals(FrescoTool.VectorBrush, state.frescoTool)
+        assertTrue(state.activeBrush?.vector == true, "the tool selects a vector brush: ${state.activeBrush}")
+        // Tapping the selected tool again opens its (vector-only) brush library.
+        onNodeWithContentDescription("Vector brushes").performClick()
+        waitForIdle()
+        assertEquals(Popover.Brushes, ui.popover)
+        onNodeWithText("Vector brushes").assertExists()
+        onNodeWithTag("brush-card-pesto.vector.round").assertExists()
+        onNodeWithTag("brush-card-pesto.sketch.pencil").assertDoesNotExist()
+    }
+
+    @Test fun switchingBackToPixelBrushesSelectsAPixelBrush() = chrome {
+        onNodeWithContentDescription("Vector brushes").performClick()
+        onNodeWithContentDescription("Pixel brushes").performClick()
+        waitForIdle()
+        assertEquals(FrescoTool.PixelBrush, state.frescoTool)
+        assertTrue(state.activeBrush?.vector == false, "pixel tool must not keep a vector brush")
     }
 
     @Test fun undoDisabledWithoutHistory() = chrome {

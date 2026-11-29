@@ -58,10 +58,13 @@ fun OptionsStrip(state: EditorState, ui: UiState) {
                 Well("${s.size.roundToInt()}", null, s.size, 1f..1000f, state::setSize,
                     onOpen = { ui.toggle(Popover.SizeWell, anchors["size"] ?: Rect.Zero) },
                     modifier = Modifier.anchor("size"), dpPerUnit = 1f)
-                Well("", null, s.flow * 100f, 1f..100f, { state.setFlow(it / 100f) },
-                    onOpen = { ui.toggle(Popover.FlowWell, anchors["flow"] ?: Rect.Zero) },
-                    modifier = Modifier.anchor("flow").semanticsLabel("Flow"),
-                    preview = { FlowPreview() })
+                // Flow is a pixel-stamp control; vector strokes are solid ribbons with opacity.
+                if (tool != FrescoTool.VectorBrush) {
+                    Well("", null, s.flow * 100f, 1f..100f, { state.setFlow(it / 100f) },
+                        onOpen = { ui.toggle(Popover.FlowWell, anchors["flow"] ?: Rect.Zero) },
+                        modifier = Modifier.anchor("flow").semanticsLabel("Flow"),
+                        preview = { FlowPreview() })
+                }
                 Well("", FrescoIcons.Smoothing, s.smoothing, 0f..100f, state::setSmoothing,
                     onOpen = { ui.toggle(Popover.SmoothingWell, anchors["smoothing"] ?: Rect.Zero) },
                     modifier = Modifier.anchor("smoothing"))

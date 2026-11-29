@@ -63,6 +63,11 @@ fun BrushesPanel(state: EditorState, onSelected: () -> Unit, onAddBrushes: () ->
     val categories = allCategories.filter { it !in state.hiddenCategories }
     val current = pool.firstOrNull { it.id == state.activeBrushId } ?: state.activeBrush
     var section by remember { mutableStateOf<Section>(Section.Category(current?.category?.takeIf { it in categories } ?: categories.firstOrNull().orEmpty())) }
+    // Switching brush type (pixel/vector, or to erasers) resets the section to a category that
+    // exists in the new list, instead of showing an empty old category.
+    LaunchedEffect(vectorTool, erasing) {
+        section = Section.Category(current?.category?.takeIf { it in categories } ?: categories.firstOrNull().orEmpty())
+    }
     var managing by remember { mutableStateOf(false) }
 
     val shown: List<BrushInfo> = when (val s = section) {
@@ -92,7 +97,14 @@ fun BrushesPanel(state: EditorState, onSelected: () -> Unit, onAddBrushes: () ->
         Box(Modifier.fillMaxWidth().height(1.dp).background(c.panelBorder))
         Row(Modifier.weight(1f, fill = false)) {
             Column(Modifier.width(200.dp).verticalScroll(rememberScrollState()).padding(vertical = 10.dp)) {
-                Dropdown(BrushTypes, 0, {}, Modifier.padding(horizontal = 12.dp), enabled = { it == 0 })
+                // Fresco's brush-type dropdown: vector and pixel brushes are separate libraries.
+                val typeIndex = if (vectorTool) 2 else 0
+                Dropdown(BrushTypes, typeIndex, { index ->
+                    when (index) {
+                        0 -> state.selectFrescoTool(FrescoTool.PixelBrush)
+                        2 -> state.selectFrescoTool(FrescoTool.VectorBrush)
+                    }
+                }, Modifier.padding(horizontal = 12.dp), enabled = { it != 1 })
                 Spacer(Modifier.height(8.dp))
                 SectionRow(FrescoIcons.Recent, "Recent", state.recentBrushes.count { id -> pool.any { it.id == id } }, section == Section.Recent) { section = Section.Recent }
                 SectionRow(FrescoIcons.Star, "Favorites", pool.count { it.id in state.favoriteBrushes }, section == Section.Favorites) { section = Section.Favorites }

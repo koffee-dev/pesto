@@ -304,6 +304,8 @@ class EditorState(
             }
             FrescoTool.VectorBrush -> {
                 selectTool(Tool.Brush)
+                // selectTool() defaults to the Pixel brush tool; the vector tool must stay selected.
+                frescoTool = FrescoTool.VectorBrush
                 if (brushes.firstOrNull { it.id == brushId }?.vector != true) {
                     brushes.firstOrNull { it.vector }?.let { selectBrush(it.id) }
                 }
