@@ -1713,6 +1713,9 @@ impl Core {
                     let previous_active = d.doc.active;
                     match d.doc.group(&top) {
                         Ok(gid) => {
+                            if let Some(l) = d.doc.layer_mut(gid) {
+                                l.props.name = "Frame 1".into();
+                            }
                             let mut motion = Motion::default();
                             motion.enabled = true;
                             motion.frames = vec![gid];

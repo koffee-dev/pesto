@@ -142,6 +142,10 @@ long-press frame actions).
 cd engine && CARGO_BUILD_JOBS=2 cargo test --workspace -- --test-threads=1   # all suites green
 JAVA_TOOL_OPTIONS=-XX:TieredStopAtLevel=1 CARGO_BUILD_JOBS=2 scripts/gw :shared:desktopTest --no-daemon --max-workers=2
                                                                             # 169 tests green
+JAVA_TOOL_OPTIONS=-XX:TieredStopAtLevel=1 CARGO_BUILD_JOBS=2 scripts/gw :shared:testAndroidHostTest --no-daemon
+                                                                            # green
+JAVA_TOOL_OPTIONS=-XX:TieredStopAtLevel=1 CARGO_BUILD_JOBS=2 scripts/gw :androidApp:assembleDebug --no-daemon
+                                                                            # APK built
 ```
 
 Note: this PC's JDK 21 crashes intermittently in its C2 compiler thread (JVM `EXCEPTION_ACCESS_
@@ -150,6 +154,11 @@ with `JAVA_TOOL_OPTIONS=-XX:TieredStopAtLevel=1` avoids it (the Kotlin daemon ma
 and Gradle falls back to in-process compilation). This is an environment issue, not a project one;
 the engine test binaries themselves run single-threaded to avoid the same flakiness across many
 headless GPU contexts.
+
+The Android debug APK builds with the same toolchain (`:androidApp:assembleDebug`, arm64-v8a plus
+x86_64 engine), so the shared UI and JNI bridge compile for the tablet as well. Frame thumbnails
+refreshing on pen-up are throttled to at most one per 750 ms so the frame strip cannot add latency
+to drawing.
 
 ## 5. Review checklist
 

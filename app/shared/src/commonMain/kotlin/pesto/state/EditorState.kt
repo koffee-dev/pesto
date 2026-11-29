@@ -577,9 +577,16 @@ class EditorState(
     }
 
     /** Refreshes the current frame's thumbnail (after a stroke or a frame switch). */
+    private var lastFrameThumbMs = -1000L
     fun requestCurrentFrameThumbnail() {
         val m = motion ?: return
-        if (m.frames.isNotEmpty()) engine.command(Commands.requestFrameThumbnail(m.current, 124))
+        if (m.frames.isEmpty()) return
+        // Rendering a frame thumbnail composites the whole canvas; keep it off the pen-up path
+        // unless it has been a moment since the last one (drawing latency comes first).
+        val now = clockMs()
+        if (now - lastFrameThumbMs < 750) return
+        lastFrameThumbMs = now
+        engine.command(Commands.requestFrameThumbnail(m.current, 124))
     }
 }
 
