@@ -86,6 +86,8 @@ pub struct Core {
     preview: Option<StrokeRenderer>,
     /// "Try this brush" pad image.
     pad: Option<TileGrid>,
+    /// Layer clipboard (Copy/Cut layer), kept across documents.
+    clipboard: Option<ClipLayer>,
     brush: BrushState,
     color: [f32; 4],
     eraser: bool,
@@ -121,6 +123,7 @@ impl Core {
             predictor,
             preview: None,
             pad: None,
+            clipboard: None,
             brush: BrushState { preset_id: crate::brush::library::BUILTIN_ROUND.into(), size_px: 12.0, flow: 1.0, opacity: 1.0, smoothing: 30.0 },
             color: [0.0, 0.0, 0.0, 1.0],
             eraser: false,
@@ -279,6 +282,19 @@ impl Core {
             Command::PickColor { x, y, all_layers } => self.pick_color(x, y, all_layers),
             Command::RenderBrushPreview { id, width, height, size_px, color } => self.brush_preview(id, width, height, size_px, color),
             Command::RenameDocument(name) => self.rename_document(&name),
+            Command::RequestLayers => self.emit_layers(),
+            Command::SetBackground(c) => {
+                self.commit_stroke();
+                let Some(d) = &mut self.doc else { return };
+                if d.doc.background == c {
+                    return;
+                }
+                let old = std::mem::replace(&mut d.doc.background, c);
+                d.undo.push(UndoRecord::Background(old));
+                self.journal(ActionKind::LayerProps, &[]);
+                self.emit_document_info();
+                self.emit_undo_state();
+            }
             Command::ImportBrushes(path) => self.import_brushes(&path),
             Command::PadStroke { width, height, samples } => self.pad_stroke(width, height, &samples),
             Command::PadClear => self.pad_clear(),
@@ -344,6 +360,7 @@ impl Core {
         let compositor = Compositor::new(&self.gpu, doc.size);
         let undo = UndoStack::new(UNDO_BUDGET_BYTES, Some(self.config.cache_dir.join("undo")));
         self.events.push(Event::DocumentOpened { size: doc.size, dpi: doc.dpi, path: path.clone() });
+        self.events.push(Event::DocumentInfo { background: doc.background });
         self.doc = Some(DocState { doc, path, undo, journal, journal_estimate: 0, compositor });
         self.view_from_user = false;
         self.fit_view_if_default();
@@ -691,6 +708,11 @@ impl Core {
         self.events.push(Event::LayersChanged { layers, active: d.doc.active, edit_target: d.doc.edit_target });
     }
 
+    fn emit_document_info(&mut self) {
+        let Some(d) = &self.doc else { return };
+        self.events.push(Event::DocumentInfo { background: d.doc.background });
+    }
+
     fn emit_undo_state(&mut self) {
         let Some(d) = &self.doc else { return };
         self.events.push(Event::UndoState { can_undo: d.undo.can_undo(), can_redo: d.undo.can_redo() });
@@ -702,6 +724,7 @@ impl Core {
         self.commit_stroke();
         let Some(d) = &mut self.doc else { return };
         let mut tiles = Vec::new();
+        let is_cut = matches!(lc, LayerCommand::Cut { .. });
         let action = match lc {
             LayerCommand::Add => {
                 let index = d.doc.active_index() + 1;
@@ -715,24 +738,147 @@ impl Core {
                 }
             }
             LayerCommand::Delete { id } => {
-                // A group goes with everything in it; at least one pixel layer must remain.
-                let Some(range) = d.doc.subtree_range(id) else { return };
-                let doomed: Vec<LayerId> = d.doc.layers[range].iter().map(|l| l.id).collect();
-                let remaining_pixels = d.doc.layers.iter().filter(|l| l.pixels.is_some() && !doomed.contains(&l.id)).count();
-                if remaining_pixels == 0 {
-                    return self.error(crate::doc::DocError::LastLayer);
+                if let Err(e) = delete_layers(d, &[id]) {
+                    return self.error(e);
                 }
+                ActionKind::LayerDelete
+            }
+            LayerCommand::DeleteMany { ids } => {
+                if let Err(e) = delete_layers(d, &ids) {
+                    return self.error(e);
+                }
+                ActionKind::LayerDelete
+            }
+            LayerCommand::SetVisibleMany { ids, visible } => {
                 let mut records = Vec::new();
-                for victim in doomed.iter().rev() {
-                    if let Ok((index, layer)) = d.doc.delete_layer(*victim) {
+                for id in ids {
+                    let Some(l) = d.doc.layer(id) else { continue };
+                    if l.props.visible == visible {
+                        continue;
+                    }
+                    let mut p = l.props.clone();
+                    p.visible = visible;
+                    if let Ok(old) = d.doc.set_props(id, p) {
+                        records.push(UndoRecord::Props { id, props: old });
+                    }
+                }
+                if records.is_empty() {
+                    return;
+                }
+                d.undo.push(UndoRecord::Group(records));
+                ActionKind::LayerProps
+            }
+            LayerCommand::MergeMany { ids } => {
+                let mut picked: Vec<LayerId> = ids.into_iter().filter(|id| d.doc.layer(*id).is_some_and(|l| l.pixels.is_some())).collect();
+                picked.sort_by_key(|id| d.doc.index_of(*id));
+                picked.dedup();
+                if picked.len() < 2 {
+                    return;
+                }
+                let target = picked[0];
+                let mut keys: Vec<TileKey> = picked.iter().flat_map(|id| d.doc.grid(*id).map(|g| g.keys().copied().collect::<Vec<_>>()).unwrap_or_default()).collect();
+                keys.sort();
+                keys.dedup();
+                // Bake every picked layer (opacity, blend, mask, visibility) onto transparent.
+                let mut baked: Vec<Vec<u8>> = vec![vec![0u8; crate::doc::undo::TILE_BYTES]; keys.len()];
+                for id in &picked {
+                    let l = d.doc.layer(*id).expect("filtered");
+                    if !l.props.visible {
+                        continue;
+                    }
+                    let px = l.pixels.as_ref().expect("filtered").read_tiles(&self.gpu, &keys);
+                    let hidden = match l.mask.as_ref().filter(|_| l.props.mask_enabled) {
+                        Some(m) => m.read_tiles(&self.gpu, &keys),
+                        None => vec![None; keys.len()],
+                    };
+                    for ((out, p), h) in baked.iter_mut().zip(px).zip(hidden) {
+                        let Some(mut p) = p else { continue };
+                        if let Some(h) = h {
+                            for (c, m) in p.chunks_exact_mut(4).zip(h.chunks_exact(4)) {
+                                let keep = 255 - m[3] as u32;
+                                c.iter_mut().for_each(|v| *v = ((*v as u32 * keep + 127) / 255) as u8);
+                            }
+                        }
+                        merge_tile(out, &p, l.props.blend, l.props.opacity);
+                    }
+                }
+                let grid = d.doc.grid(target).expect("pixel layer");
+                let before = capture_tiles(&self.gpu, grid, keys.iter().copied());
+                let grid = d.doc.grid_mut(target).expect("pixel layer");
+                for (k, bytes) in keys.iter().zip(&baked) {
+                    if bytes.iter().any(|&v| v != 0) {
+                        grid.write_tile(&self.gpu, *k, bytes);
+                    } else {
+                        grid.remove(*k);
+                    }
+                }
+                let mut records = vec![UndoRecord::Pixels { layer: target, tiles: before }];
+                let old_props = d.doc.layer(target).expect("exists").props.clone();
+                let mut p = old_props.clone();
+                p.opacity = 1.0;
+                p.blend = BlendMode::Normal;
+                p.visible = true;
+                let _ = d.doc.set_props(target, p);
+                records.push(UndoRecord::Props { id: target, props: old_props });
+                let old_mask = d.doc.layer_mut(target).and_then(|l| l.mask.take());
+                if old_mask.is_some() {
+                    records.push(UndoRecord::Mask { id: target, mask: old_mask });
+                }
+                for id in picked[1..].iter().rev() {
+                    if let Ok((index, layer)) = d.doc.delete_layer(*id) {
                         records.push(UndoRecord::DeleteLayer { index, layer: Some(layer) });
                     }
                 }
-                if d.doc.layer(d.doc.active).is_none_or(|l| l.pixels.is_none() && l.kind != crate::doc::LayerKind::Group) {
-                    d.doc.active = d.doc.layers.last().map_or(d.doc.active, |l| l.id);
+                d.doc.active = target;
+                d.undo.push(UndoRecord::Group(records));
+                tiles = keys.into_iter().map(|k| (target, k)).collect();
+                ActionKind::LayerMerge
+            }
+            LayerCommand::Copy { id } | LayerCommand::Cut { id } if d.doc.layer(id).is_some_and(|l| l.pixels.is_some()) => {
+                let l = d.doc.layer(id).expect("checked");
+                let read = |g: &TileGrid| {
+                    let keys: Vec<TileKey> = g.keys().copied().collect();
+                    let data = g.read_tiles(&self.gpu, &keys);
+                    keys.into_iter().zip(data).filter_map(|(k, b)| b.map(|b| (k, b))).collect::<Vec<_>>()
+                };
+                self.clipboard = Some(ClipLayer { props: l.props.clone(), pixels: read(l.pixels.as_ref().expect("checked")), mask: l.mask.as_ref().map(read) });
+                if !is_cut {
+                    return;
                 }
-                d.undo.push(if records.len() == 1 { records.pop().expect("one") } else { UndoRecord::Group(records) });
+                if let Err(e) = delete_layers(d, &[id]) {
+                    return self.error(e);
+                }
                 ActionKind::LayerDelete
+            }
+            LayerCommand::Copy { .. } | LayerCommand::Cut { .. } => return,
+            LayerCommand::Paste => {
+                let Some(clip) = &self.clipboard else { return };
+                let above = d.doc.active;
+                let index = d.doc.index_of(above).map_or(0, |i| i + 1);
+                let id = match d.doc.add_layer(above) {
+                    Ok(id) => id,
+                    Err(e) => return self.error(e),
+                };
+                let mut props = clip.props.clone();
+                props.clipped = false;
+                let _ = d.doc.set_props(id, props);
+                let size = d.doc.size;
+                let l = d.doc.layer_mut(id).expect("added");
+                let grid = l.pixels.as_mut().expect("pixel layer");
+                for (k, b) in &clip.pixels {
+                    grid.write_tile(&self.gpu, *k, b);
+                }
+                if let Some(m) = &clip.mask {
+                    let mut mask = TileGrid::new(LAYER_FORMAT, size);
+                    for (k, b) in m {
+                        mask.write_tile(&self.gpu, *k, b);
+                    }
+                    l.mask = Some(mask);
+                }
+                tiles = clip.pixels.iter().map(|(k, _)| (id, *k)).chain(clip.mask.iter().flatten().map(|(k, _)| (id.mask(), *k))).collect();
+                d.doc.active = id;
+                d.undo.push(UndoRecord::AddLayer { id, index, layer: None });
+                ActionKind::LayerAdd
             }
             LayerCommand::Move { id, to } if d.doc.is_group(id) || d.doc.layer(id).is_some_and(|l| l.parent.is_some()) => {
                 let before = d.doc.arrangement();
@@ -980,6 +1126,7 @@ impl Core {
         }
         self.journal(if undo { ActionKind::Undo } else { ActionKind::Redo }, &changed.tiles);
         self.emit_layers();
+        self.emit_document_info();
         self.emit_undo_state();
     }
 
@@ -1198,4 +1345,40 @@ fn merge_tile(dst: &mut [u8], src: &[u8], mode: BlendMode, opacity: f32) {
             d[i] = (r[i] * 255.0).round() as u8;
         }
     }
+}
+
+/// A copied layer, as CPU tiles so it outlives the document it came from.
+struct ClipLayer {
+    props: crate::doc::LayerProps,
+    pixels: Vec<(TileKey, Vec<u8>)>,
+    mask: Option<Vec<(TileKey, Vec<u8>)>>,
+}
+
+/// Deletes `ids` (groups with their contents) as one undo step; at least one pixel layer remains.
+fn delete_layers(d: &mut DocState, ids: &[LayerId]) -> Result<(), crate::doc::DocError> {
+    let mut doomed: Vec<LayerId> = Vec::new();
+    for id in ids {
+        if let Some(r) = d.doc.subtree_range(*id) {
+            doomed.extend(d.doc.layers[r].iter().map(|l| l.id));
+        }
+    }
+    doomed.sort_by_key(|id| d.doc.index_of(*id));
+    doomed.dedup();
+    if doomed.is_empty() {
+        return Ok(());
+    }
+    if !d.doc.layers.iter().any(|l| l.pixels.is_some() && !doomed.contains(&l.id)) {
+        return Err(crate::doc::DocError::LastLayer);
+    }
+    let mut records = Vec::new();
+    for victim in doomed.iter().rev() {
+        if let Ok((index, layer)) = d.doc.delete_layer(*victim) {
+            records.push(UndoRecord::DeleteLayer { index, layer: Some(layer) });
+        }
+    }
+    if d.doc.layer(d.doc.active).is_none() {
+        d.doc.active = d.doc.layers.last().map_or(d.doc.active, |l| l.id);
+    }
+    d.undo.push(if records.len() == 1 { records.pop().expect("one") } else { UndoRecord::Group(records) });
+    Ok(())
 }

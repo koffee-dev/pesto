@@ -37,6 +37,17 @@ pub enum LayerCommand {
     /// Moves a layer (with its contents) into `group` (top level when `None`) as sibling `index`
     /// (bottom to top).
     MoveInto { id: LayerId, group: Option<LayerId>, index: usize },
+    /// Composites the listed pixel layers (blend modes, opacity, masks honoured) into the lowest
+    /// one, which becomes Normal at 100%; the others are removed.
+    MergeMany { ids: Vec<LayerId> },
+    /// Deletes the listed layers (groups with their contents); the last pixel layer stays.
+    DeleteMany { ids: Vec<LayerId> },
+    SetVisibleMany { ids: Vec<LayerId>, visible: bool },
+    /// Layer clipboard (pixels, mask and properties), kept across documents.
+    Copy { id: LayerId },
+    Cut { id: LayerId },
+    /// Pastes the clipboard layer above the active layer.
+    Paste,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -79,6 +90,10 @@ pub enum Command {
     /// Renders a fixed S-curve stroke (pressure 0.2 -> 1 -> 0.2) with preset `id` on a transparent
     /// `width` x `height` image, for brush cards. Answered with [`Event::BrushPreview`].
     RenderBrushPreview { id: String, width: u32, height: u32, size_px: f32, color: [f32; 4] },
+    /// Paper colour (straight sRGB RGBA); undoable; answered with `Event::DocumentInfo`.
+    SetBackground([f32; 4]),
+    /// Asks for `Event::LayersChanged`.
+    RequestLayers,
     /// Renames the open document's file (and its journal); emits `DocumentOpened` with the new path.
     RenameDocument(String),
     /// "Add brushes": loads a `.pbrush` file into the library (copied into the brushes directory
@@ -127,6 +142,8 @@ pub enum Event {
     ColorPicked([f32; 4]),
     /// PNG (straight alpha) of a brush preview stroke.
     BrushPreview { id: String, png: Vec<u8> },
+    /// Document-wide settings: sent when a document opens and when they change.
+    DocumentInfo { background: [f32; 4] },
     /// PNG (straight alpha) of the "Try this brush" pad.
     PadImage { png: Vec<u8> },
     Brushes(Vec<BrushSummary>),

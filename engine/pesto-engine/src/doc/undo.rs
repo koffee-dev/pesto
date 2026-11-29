@@ -29,6 +29,8 @@ pub enum UndoRecord {
     Props { id: LayerId, props: LayerProps },
     /// Layer order, parents and group entries to swap back in (groups, moves into groups).
     Arrange(super::layers::Arrangement),
+    /// Paper colour to swap back in.
+    Background([f32; 4]),
     /// A layer's whole mask to swap back in (`None` = no mask).
     Mask { id: LayerId, mask: Option<TileGrid> },
     /// Several records undone and redone as one step (applied last to first).
@@ -122,6 +124,10 @@ impl UndoRecord {
             UndoRecord::Arrange(a) => {
                 let before = doc.set_arrangement(a);
                 (UndoRecord::Arrange(before), Changed { layers: vec![], tiles: vec![], structure: true })
+            }
+            UndoRecord::Background(c) => {
+                let old = std::mem::replace(&mut doc.background, c);
+                (UndoRecord::Background(old), Changed { layers: vec![], tiles: vec![], structure: true })
             }
             UndoRecord::Mask { id, mask } => {
                 let old = match doc.layer_mut(id) {
