@@ -25,7 +25,7 @@ kotlin {
         namespace = "pesto.shared"
         compileSdk = 37
         minSdk = 30
-        withHostTestBuilder {}
+        withHostTestBuilder {}.configure { isIncludeAndroidResources = true }
     }
     jvm("desktop")
 
@@ -55,6 +55,12 @@ kotlin {
             implementation(compose.desktop.currentOs)
             implementation(libs.coroutines.swing)
             implementation(libs.jna.platform)
+        }
+        val androidHostTest by getting {
+            dependencies {
+                implementation(kotlin("test-junit"))
+                implementation(libs.robolectric)
+            }
         }
         val desktopTest by getting {
             dependencies { implementation(kotlin("test-junit")) }
