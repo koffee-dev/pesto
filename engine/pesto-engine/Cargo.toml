@@ -14,3 +14,4 @@ wgpu = "30.0.2"
 pollster = "1.0.3"
 bytemuck = { version = "1.25.2", features = ["derive"] }
 thiserror = "2.0.21"
+png = "0.18.1"

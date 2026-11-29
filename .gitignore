@@ -9,3 +9,4 @@ engine/target/
 
 app/androidApp/src/main/jniLibs/
 .superpowers/
+engine/pesto-engine/tests/golden/*.actual.png
