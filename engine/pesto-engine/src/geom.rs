@@ -139,3 +139,32 @@ mod tests {
         assert!(approx(v.matrix().transform_point2(p), v.canvas_to_screen(p), 1e-3));
     }
 }
+
+/// Integer pixel rectangle, `min` inclusive, `max` exclusive.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IRect {
+    pub min: glam::IVec2,
+    pub max: glam::IVec2,
+}
+
+impl IRect {
+    pub fn new(x0: i32, y0: i32, x1: i32, y1: i32) -> Self {
+        Self { min: glam::IVec2::new(x0, y0), max: glam::IVec2::new(x1, y1) }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.max.x <= self.min.x || self.max.y <= self.min.y
+    }
+
+    pub fn width(&self) -> i32 {
+        (self.max.x - self.min.x).max(0)
+    }
+
+    pub fn height(&self) -> i32 {
+        (self.max.y - self.min.y).max(0)
+    }
+
+    pub fn intersect(&self, o: &IRect) -> IRect {
+        IRect { min: self.min.max(o.min), max: self.max.min(o.max) }
+    }
+}
