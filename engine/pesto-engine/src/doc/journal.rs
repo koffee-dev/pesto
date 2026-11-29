@@ -26,6 +26,9 @@ pub enum ActionKind {
     Import,
     Undo,
     Redo,
+    LayerDuplicate,
+    LayerMerge,
+    Rename,
 }
 
 pub struct JournalEntry {

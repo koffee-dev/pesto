@@ -27,6 +27,8 @@ pub enum UndoRecord {
     MoveLayer { id: LayerId, from: usize, to: usize },
     /// Properties to swap back in.
     Props { id: LayerId, props: LayerProps },
+    /// Several records undone and redone as one step (applied last to first).
+    Group(Vec<UndoRecord>),
 }
 
 /// What an undo/redo changed, so the caller can invalidate caches and update the UI.
@@ -66,6 +68,7 @@ impl UndoRecord {
         match self {
             UndoRecord::Pixels { tiles, .. } => tiles.iter().map(|(_, b)| b.as_ref().map_or(0, Vec::len)).sum(),
             UndoRecord::AddLayer { layer: Some(l), .. } | UndoRecord::DeleteLayer { layer: Some(l), .. } => layer_bytes(l),
+            UndoRecord::Group(records) => records.iter().map(UndoRecord::bytes).sum(),
             _ => 0,
         }
     }
@@ -110,6 +113,19 @@ impl UndoRecord {
             UndoRecord::Props { id, props } => {
                 let old = doc.set_props(id, props).unwrap_or_else(|_| LayerProps::named(String::new()));
                 (UndoRecord::Props { id, props: old }, Changed { layers: vec![id], tiles: vec![], structure: false })
+            }
+            UndoRecord::Group(records) => {
+                let mut inverses = Vec::with_capacity(records.len());
+                let mut changed = Changed::default();
+                for r in records.into_iter().rev() {
+                    let (inv, c) = r.apply(doc, gpu);
+                    inverses.push(inv);
+                    changed.layers.extend(c.layers);
+                    changed.tiles.extend(c.tiles);
+                    changed.structure |= c.structure;
+                }
+                inverses.reverse();
+                (UndoRecord::Group(inverses), changed)
             }
         }
     }

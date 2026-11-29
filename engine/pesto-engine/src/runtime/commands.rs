@@ -17,6 +17,12 @@ pub enum LayerCommand {
     SetProps { id: LayerId, props: LayerProps },
     SetActive { id: LayerId },
     Clear { id: LayerId },
+    /// Copy of the layer (pixels and properties, name + " copy") above it; becomes active.
+    Duplicate { id: LayerId },
+    /// Composites the layer onto the one below at its opacity, then removes it.
+    MergeDown { id: LayerId },
+    /// Hides every other layer, or shows them all again if they are all hidden.
+    HideOthers { id: LayerId },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -56,6 +62,11 @@ pub enum Command {
     /// Eyedropper: colour at canvas px (`x`, `y`) of the whole image over the paper, or of the
     /// active layer alone. Answered with [`Event::ColorPicked`].
     PickColor { x: f32, y: f32, all_layers: bool },
+    /// Renders a fixed S-curve stroke (pressure 0.2 -> 1 -> 0.2) with preset `id` on a transparent
+    /// `width` x `height` image, for brush cards. Answered with [`Event::BrushPreview`].
+    RenderBrushPreview { id: String, width: u32, height: u32, size_px: f32, color: [f32; 4] },
+    /// Renames the open document's file (and its journal); emits `DocumentOpened` with the new path.
+    RenameDocument(String),
     /// App went to the background: finish any stroke and save.
     Background,
     Foreground,
@@ -90,6 +101,8 @@ pub enum Event {
     Thumbnail { layer: LayerId, png: Vec<u8> },
     /// Straight (non-premultiplied) sRGB-encoded RGBA, 0..1.
     ColorPicked([f32; 4]),
+    /// PNG (straight alpha) of a brush preview stroke.
+    BrushPreview { id: String, png: Vec<u8> },
     Brushes(Vec<BrushSummary>),
     BrushPreset(BrushPreset),
     UndoState { can_undo: bool, can_redo: bool },

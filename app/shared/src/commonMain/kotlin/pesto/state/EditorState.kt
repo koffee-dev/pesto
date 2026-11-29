@@ -102,6 +102,9 @@ class EditorState(private val engine: EngineApi, haptics: () -> Unit = pesto.pla
     var toast by mutableStateOf<String?>(null)
     var thumbnails by mutableStateOf<Map<Long, ByteArray>>(emptyMap())
         private set
+    /** Brush card stroke previews (PNG) by brush id. */
+    var brushPreviews by mutableStateOf<Map<String, ByteArray>>(emptyMap())
+        private set
     var lastFrameStats by mutableStateOf<EngineEvent.FrameStats?>(null)
         private set
     /** Every frame's timing, for the latency overlay and the device report. */
@@ -156,6 +159,7 @@ class EditorState(private val engine: EngineApi, haptics: () -> Unit = pesto.pla
                 else -> "Can't paint on this layer"
             }
             is EngineEvent.Thumbnail -> thumbnails = thumbnails + (e.layer to e.png)
+            is EngineEvent.BrushPreview -> brushPreviews = brushPreviews + (e.id to e.png)
             is EngineEvent.Error -> toast = e.message
             is EngineEvent.Recovered -> toast = "Recovered ${e.entries} unsaved change${if (e.entries == 1) "" else "s"}"
             is EngineEvent.FrameStats -> {

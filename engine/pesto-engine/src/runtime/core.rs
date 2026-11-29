@@ -3,7 +3,7 @@
 
 use super::commands::{BrushSummary, Command, EngineConfig, Event, LayerCommand, LayerInfo};
 use crate::brush::library::Library;
-use crate::brush::{DabBlend, DabParams, DynamicsEval, StrokeParams, TipShape};
+use crate::brush::{BrushPreset, DabBlend, DabParams, DynamicsEval, StrokeParams, TipShape};
 use crate::doc::file::{self, FileError};
 use crate::doc::journal::{ActionKind, Journal, JournalWriter, RawEntry};
 use crate::doc::undo::{capture_tiles, UndoRecord, UndoStack};
@@ -12,12 +12,12 @@ use crate::geom::{IRect, ViewTransform};
 use crate::gpu::composite::{Compositor, LayerView};
 use crate::gpu::readback::read_texture_rgba8;
 use crate::gpu::view::{Background, ViewRenderer};
-use crate::gpu::{GpuContext, TileKey};
+use crate::gpu::{GpuContext, TileGrid, TileKey};
 use crate::input::{InputSample, StrokePhase, ToolKind};
 use crate::pressure::{PressureCurve, PressureLut, PressurePreset};
 use crate::record::{is_recorded, Recording};
 use crate::stroke::{StrokeBuilder, StrokeSettings};
-use crate::stroke_render::{StrokeRenderer, TextureRef, TipAtlas, TipRef};
+use crate::stroke_render::{StrokeRenderer, TextureRef, TipAtlas, TipRef, LAYER_FORMAT};
 use glam::{IVec2, UVec2, Vec2};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -81,6 +81,8 @@ pub struct Core {
     library: Library,
     renderer: StrokeRenderer,
     predictor: StrokeRenderer,
+    /// Offscreen renderer for brush-card previews (created on first use).
+    preview: Option<StrokeRenderer>,
     brush: BrushState,
     color: [f32; 4],
     eraser: bool,
@@ -114,6 +116,7 @@ impl Core {
             doc: None,
             renderer,
             predictor,
+            preview: None,
             brush: BrushState { preset_id: crate::brush::library::BUILTIN_ROUND.into(), size_px: 12.0, flow: 1.0, opacity: 1.0, smoothing: 30.0 },
             color: [0.0, 0.0, 0.0, 1.0],
             eraser: false,
@@ -270,6 +273,8 @@ impl Core {
             },
             Command::RequestThumbnail { layer, max } => self.thumbnail(layer, max),
             Command::PickColor { x, y, all_layers } => self.pick_color(x, y, all_layers),
+            Command::RenderBrushPreview { id, width, height, size_px, color } => self.brush_preview(id, width, height, size_px, color),
+            Command::RenameDocument(name) => self.rename_document(&name),
             Command::RequestBrushPreset(id) => {
                 let preset = self.library.get(&id);
                 self.events.push(Event::BrushPreset(preset));
@@ -447,20 +452,110 @@ impl Core {
         self.events.push(Event::ColorPicked(color));
     }
 
+    /// Tip and texture references for `preset` in `atlas` (unknown images fall back to round).
+    fn tip_and_texture(preset: &BrushPreset, atlas: &TipAtlas) -> (TipRef, Option<TextureRef>) {
+        let tip = match &preset.tip {
+            TipShape::Round { hardness } => TipRef::Round { hardness: *hardness },
+            TipShape::Bitmap { image } => match atlas.tip_index(image) {
+                Some(index) => TipRef::Bitmap { index, flip_x: preset.flip_x, flip_y: preset.flip_y },
+                None => TipRef::Round { hardness: 1.0 },
+            },
+        };
+        let texture = preset.texture.as_ref().and_then(|t| {
+            atlas.grain_index(&t.grain).map(|index| TextureRef {
+                index,
+                scale: t.scale,
+                brightness: t.brightness,
+                contrast: t.contrast,
+                mode: t.mode,
+                each_tip: t.each_tip,
+                depth: t.depth,
+            })
+        });
+        (tip, texture)
+    }
+
+    fn brush_preview(&mut self, id: String, width: u32, height: u32, size_px: f32, color: [f32; 4]) {
+        let (w, h) = (width.clamp(8, 2048), height.clamp(8, 2048));
+        let preset = self.library.get(&id);
+        let renderer = self.preview.get_or_insert_with(|| StrokeRenderer::new(&self.gpu, atlas_for(&self.gpu, &self.library)));
+        let (tip, texture) = Self::tip_and_texture(&preset, renderer.atlas());
+        // Erasers preview as paint: erasing an empty image would show nothing.
+        let mode = if preset.dab_blend == DabBlend::Erase { DabBlend::Normal } else { preset.dab_blend };
+        let params = StrokeParams { size_px, flow: 1.0, opacity: 1.0, color };
+        let spacing_eval = Arc::new(DynamicsEval::new(&preset, &params, 7));
+        let settings = StrokeSettings { smoothing: 0.0, spacing_frac: preset.spacing, base_diameter: size_px, fixed_pressure: None };
+        let mut builder = StrokeBuilder::new(settings, &PressureCurve::preset(PressurePreset::Medium).bake());
+        builder.set_diameter_fn(Arc::new(move |p| spacing_eval.diameter_at(p)));
+        let mut dynamics = DynamicsEval::new(&preset, &params, 7);
+        renderer.begin(&self.gpu, UVec2::new(w, h), mode, 1.0, false);
+        let margin = (size_px * 0.6).min(w as f32 * 0.2);
+        let amp = (h as f32 / 2.0 - size_px * 0.6).max(0.0) * 0.8;
+        let n = 48;
+        let mut dabs = Vec::new();
+        for i in 0..=n {
+            let t = i as f32 / n as f32;
+            let pos = Vec2::new(margin + t * (w as f32 - 2.0 * margin), h as f32 / 2.0 - amp * (t * std::f32::consts::TAU).sin());
+            let pressure = 0.2 + 0.8 * (t * std::f32::consts::PI).sin();
+            let sample = InputSample { pos, pressure, tilt: 0.0, orientation: 0.0, time_ns: i as i64 * 4_000_000 };
+            for p in builder.push(sample) {
+                dabs.extend(dynamics.eval(&p));
+            }
+        }
+        for p in builder.finish() {
+            dabs.extend(dynamics.eval(&p));
+        }
+        renderer.add_dabs(&self.gpu, &dabs, tip, texture);
+        let mut grid = TileGrid::new(LAYER_FORMAT, UVec2::new(w, h));
+        renderer.merge_into(&self.gpu, &mut grid);
+        let mut px = grid.read_rgba8(&self.gpu, IRect { min: IVec2::ZERO, max: IVec2::new(w as i32, h as i32) });
+        unpremultiply(&mut px);
+        let Some(img) = image::RgbaImage::from_raw(w, h, px) else { return };
+        let mut png = Vec::new();
+        if image::DynamicImage::ImageRgba8(img).write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).is_ok() {
+            self.events.push(Event::BrushPreview { id, png });
+        }
+    }
+
+    fn rename_document(&mut self, name: &str) {
+        self.commit_stroke();
+        let clean: String = name.trim().chars().filter(|c| !matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|')).collect();
+        let Some(d) = &mut self.doc else { return };
+        if clean.is_empty() {
+            return;
+        }
+        let new_path = d.path.with_file_name(format!("{clean}.pesto"));
+        if new_path == d.path {
+            return;
+        }
+        if new_path.exists() {
+            return self.error(format!("a document named \"{clean}\" already exists"));
+        }
+        if let Some(e) = d.journal.flush() {
+            self.events.push(Event::Error(format!("journal: {e}")));
+        }
+        if let Err(e) = file::save(&d.doc, &self.gpu, &new_path) {
+            return self.error(e.to_string());
+        }
+        let journal = match JournalWriter::spawn(&Self::journal_path(&new_path)) {
+            Ok(j) => j,
+            Err(e) => return self.error(e.to_string()),
+        };
+        let old_path = std::mem::replace(&mut d.path, new_path.clone());
+        drop(std::mem::replace(&mut d.journal, journal));
+        d.journal_estimate = 0;
+        let _ = std::fs::remove_file(&old_path);
+        let _ = std::fs::remove_file(Self::journal_path(&old_path));
+        self.events.push(Event::DocumentOpened { size: d.doc.size, dpi: d.doc.dpi, path: new_path.clone() });
+        self.events.push(Event::Saved { path: new_path });
+    }
+
     fn thumbnail(&mut self, layer: LayerId, max: u32) {
         let Some(d) = &self.doc else { return };
         let Some(grid) = d.doc.layer(layer).and_then(|l| l.pixels.as_ref()) else { return };
         let size = d.doc.size;
         let mut px = grid.read_rgba8(&self.gpu, IRect { min: IVec2::ZERO, max: size.as_ivec2() });
-        // Un-premultiply for display.
-        for p in px.chunks_exact_mut(4) {
-            let a = p[3] as u32;
-            if a > 0 && a < 255 {
-                for c in &mut p[..3] {
-                    *c = ((*c as u32 * 255 + a / 2) / a).min(255) as u8;
-                }
-            }
-        }
+        unpremultiply(&mut px);
         let Some(img) = image::RgbaImage::from_raw(size.x, size.y, px) else { return };
         let scale = (max.max(1) as f32 / size.max_element() as f32).min(1.0);
         let (w, h) = (((size.x as f32 * scale) as u32).max(1), ((size.y as f32 * scale) as u32).max(1));
@@ -542,6 +637,87 @@ impl Core {
                 }
                 d.compositor.set_active(d.doc.active_index());
                 return self.emit_layers();
+            }
+            LayerCommand::Duplicate { id } => {
+                let Some(src) = d.doc.layer(id) else { return };
+                let mut props = src.props.clone();
+                props.name = format!("{} copy", props.name);
+                let keys: Vec<TileKey> = src.pixels.as_ref().map(|g| g.keys().copied().collect()).unwrap_or_default();
+                let data = src.pixels.as_ref().map(|g| g.read_tiles(&self.gpu, &keys)).unwrap_or_default();
+                let index = d.doc.index_of(id).map_or(0, |i| i + 1);
+                let new_id = match d.doc.add_layer(id) {
+                    Ok(n) => n,
+                    Err(e) => return self.error(e),
+                };
+                let _ = d.doc.set_props(new_id, props);
+                if let Some(grid) = d.doc.layer_mut(new_id).and_then(|l| l.pixels.as_mut()) {
+                    for (k, bytes) in keys.iter().zip(data) {
+                        if let Some(b) = bytes {
+                            grid.write_tile(&self.gpu, *k, &b);
+                        }
+                    }
+                }
+                d.doc.active = new_id;
+                d.undo.push(UndoRecord::AddLayer { id: new_id, index, layer: None });
+                tiles = keys.into_iter().map(|k| (new_id, k)).collect();
+                ActionKind::LayerDuplicate
+            }
+            LayerCommand::MergeDown { id } => {
+                let Some(idx) = d.doc.index_of(id) else { return };
+                if idx == 0 {
+                    return;
+                }
+                let lower_id = d.doc.layers[idx - 1].id;
+                let upper = &d.doc.layers[idx];
+                // A hidden layer contributes nothing to the merge (it is still removed).
+                let opacity = if upper.props.visible { upper.props.opacity } else { 0.0 };
+                let up_keys: Vec<TileKey> = upper.pixels.as_ref().map(|g| g.keys().copied().collect()).unwrap_or_default();
+                let up_data = upper.pixels.as_ref().map(|g| g.read_tiles(&self.gpu, &up_keys)).unwrap_or_default();
+                let Some(lower) = d.doc.layer_mut(lower_id).and_then(|l| l.pixels.as_mut()) else { return };
+                let before = capture_tiles(&self.gpu, lower, up_keys.iter().copied());
+                if opacity > 0.0 {
+                    for ((k, up), (_, low)) in up_keys.iter().zip(up_data).zip(before.iter()) {
+                        let Some(up) = up else { continue };
+                        let mut out = low.clone().unwrap_or_else(|| vec![0u8; up.len()]);
+                        merge_normal(&mut out, &up, opacity);
+                        lower.write_tile(&self.gpu, *k, &out);
+                    }
+                }
+                let (index, removed) = match d.doc.delete_layer(id) {
+                    Ok(r) => r,
+                    Err(e) => return self.error(e),
+                };
+                d.doc.active = lower_id;
+                d.undo.push(UndoRecord::Group(vec![
+                    UndoRecord::Pixels { layer: lower_id, tiles: before },
+                    UndoRecord::DeleteLayer { index, layer: Some(removed) },
+                ]));
+                tiles = up_keys.into_iter().map(|k| (lower_id, k)).collect();
+                ActionKind::LayerMerge
+            }
+            LayerCommand::HideOthers { id } => {
+                let others: Vec<LayerId> = d.doc.layers.iter().filter(|l| l.id != id).map(|l| l.id).collect();
+                if others.is_empty() {
+                    return;
+                }
+                let show = others.iter().all(|o| d.doc.layer(*o).is_some_and(|l| !l.props.visible));
+                let mut records = Vec::new();
+                for o in others {
+                    let Some(l) = d.doc.layer(o) else { continue };
+                    if l.props.visible == show {
+                        continue;
+                    }
+                    let mut props = l.props.clone();
+                    props.visible = show;
+                    if let Ok(old) = d.doc.set_props(o, props) {
+                        records.push(UndoRecord::Props { id: o, props: old });
+                    }
+                }
+                if records.is_empty() {
+                    return;
+                }
+                d.undo.push(UndoRecord::Group(records));
+                ActionKind::LayerProps
             }
             LayerCommand::Clear { id } => {
                 let Some(grid) = d.doc.layer_mut(id).and_then(|l| l.pixels.as_mut()) else { return };
@@ -642,25 +818,7 @@ impl Core {
         };
         let mut builder = StrokeBuilder::new(settings, &self.lut);
         builder.set_diameter_fn(Arc::new(move |p| spacing_eval.diameter_at(p)));
-        let atlas = self.renderer.atlas();
-        let tip = match &preset.tip {
-            TipShape::Round { hardness } => TipRef::Round { hardness: *hardness },
-            TipShape::Bitmap { image } => match atlas.tip_index(image) {
-                Some(index) => TipRef::Bitmap { index, flip_x: preset.flip_x, flip_y: preset.flip_y },
-                None => TipRef::Round { hardness: 1.0 },
-            },
-        };
-        let texture = preset.texture.as_ref().and_then(|t| {
-            atlas.grain_index(&t.grain).map(|index| TextureRef {
-                index,
-                scale: t.scale,
-                brightness: t.brightness,
-                contrast: t.contrast,
-                mode: t.mode,
-                each_tip: t.each_tip,
-                depth: t.depth,
-            })
-        });
+        let (tip, texture) = Self::tip_and_texture(&preset, self.renderer.atlas());
         self.renderer.begin(&self.gpu, d.doc.size, mode, self.brush.opacity, alpha_lock);
         self.stroke = Some(ActiveStroke {
             builder,
@@ -782,5 +940,29 @@ impl Core {
         let frame_ms = started.elapsed().as_secs_f32() * 1000.0;
         let input_ms = if self.newest_input_ns > 0 { (vsync_ns - self.newest_input_ns) as f32 / 1e6 + frame_ms } else { 0.0 };
         self.events.push(Event::FrameStats { input_to_present_ms: input_ms.max(0.0), frame_ms });
+    }
+}
+
+/// Straight alpha from premultiplied RGBA8, in place (for PNG output).
+fn unpremultiply(px: &mut [u8]) {
+    for p in px.chunks_exact_mut(4) {
+        let a = p[3] as u32;
+        if a > 0 && a < 255 {
+            for c in &mut p[..3] {
+                *c = ((*c as u32 * 255 + a / 2) / a).min(255) as u8;
+            }
+        }
+    }
+}
+
+/// `dst = src * opacity + dst * (1 - src.a * opacity)` on premultiplied sRGB-encoded RGBA8, the
+/// compositor's Normal blend (gamma space).
+fn merge_normal(dst: &mut [u8], src: &[u8], opacity: f32) {
+    for (d, s) in dst.chunks_exact_mut(4).zip(src.chunks_exact(4)) {
+        let sa = s[3] as f32 / 255.0 * opacity;
+        for i in 0..4 {
+            let v = s[i] as f32 * opacity + d[i] as f32 * (1.0 - sa);
+            d[i] = v.round().clamp(0.0, 255.0) as u8;
+        }
     }
 }

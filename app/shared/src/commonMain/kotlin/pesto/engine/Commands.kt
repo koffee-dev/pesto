@@ -104,6 +104,21 @@ object Commands {
     fun moveLayer(id: Long, to: Int) = layer(buildJsonObject { put("Move", buildJsonObject { put("id", id); put("to", to) }) })
     fun setActiveLayer(id: Long) = layer(buildJsonObject { put("SetActive", buildJsonObject { put("id", id) }) })
     fun clearLayer(id: Long) = layer(buildJsonObject { put("Clear", buildJsonObject { put("id", id) }) })
+    fun duplicateLayer(id: Long) = layer(buildJsonObject { put("Duplicate", buildJsonObject { put("id", id) }) })
+    fun mergeDown(id: Long) = layer(buildJsonObject { put("MergeDown", buildJsonObject { put("id", id) }) })
+    fun hideOthers(id: Long) = layer(buildJsonObject { put("HideOthers", buildJsonObject { put("id", id) }) })
+
+    /** Brush card preview (fixed S-curve) as PNG; answered by [EngineEvent.BrushPreview]. */
+    fun renderBrushPreview(id: String, width: Int, height: Int, sizePx: Float, r: Float, g: Float, b: Float, a: Float) =
+        tagged("RenderBrushPreview", buildJsonObject {
+            put("id", id)
+            put("width", width)
+            put("height", height)
+            put("size_px", sizePx)
+            put("color", floats(r, g, b, a))
+        })
+
+    fun renameDocument(name: String) = tagged("RenameDocument", JsonPrimitive(name))
 
     fun setLayerProps(id: Long, p: LayerProps) = layer(buildJsonObject {
         put("SetProps", buildJsonObject {

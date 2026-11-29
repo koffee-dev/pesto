@@ -222,3 +222,133 @@ fn pick_color_outside_canvas_returns_paper() {
     e.send(Command::PickColor { x: 60.0, y: 60.0, all_layers: true });
     assert_eq!(picked(&e), [1.0, 1.0, 1.0, 1.0]);
 }
+
+fn layers(e: &Engine) -> (Vec<pesto_engine::runtime::LayerInfo>, pesto_engine::doc::LayerId) {
+    events(e).into_iter().rev().find_map(|ev| match ev {
+        Event::LayersChanged { layers, active } => Some((layers, active)),
+        _ => None,
+    }).expect("no LayersChanged")
+}
+
+fn pick_active(e: &Engine, x: f32, y: f32) -> [f32; 4] {
+    e.send(Command::PickColor { x, y, all_layers: false });
+    picked(e)
+}
+
+#[test]
+fn duplicate_layer_copies_pixels_and_props_and_undoes() {
+    let dir = tempfile::tempdir().unwrap();
+    let e = start(dir.path());
+    e.send(Command::SetColor([1.0, 0.0, 0.0, 1.0]));
+    draw_line(&e, 128.0, true);
+    let (before, active) = layers(&e);
+    let mut props = before[0].props.clone();
+    props.opacity = 0.6;
+    e.send(Command::Layer(LayerCommand::SetProps { id: active, props }));
+    e.send(Command::Layer(LayerCommand::Duplicate { id: active }));
+    let (after, new_active) = layers(&e);
+    assert_eq!(after.len(), 2);
+    assert_ne!(new_active, active, "the copy becomes active");
+    let copy = after.iter().find(|l| l.id == new_active).unwrap();
+    assert_eq!(copy.props.name, format!("{} copy", before[0].props.name));
+    assert_eq!(copy.props.opacity, 0.6);
+    assert_eq!(after.last().unwrap().id, new_active, "copy sits above the original (layers are bottom to top)");
+    let c = pick_active(&e, 128.0, 128.0);
+    assert!(c[0] > 0.97 && c[3] > 0.99, "copy has the pixels: {c:?}");
+    e.send(Command::Undo);
+    assert_eq!(layers(&e).0.len(), 1);
+}
+
+#[test]
+fn merge_down_combines_with_opacity_and_undoes() {
+    let dir = tempfile::tempdir().unwrap();
+    let e = start(dir.path());
+    e.send(Command::SetColor([1.0, 0.0, 0.0, 1.0]));
+    draw_line(&e, 100.0, true);
+    let (_, lower) = layers(&e);
+    e.send(Command::Layer(LayerCommand::Add));
+    let (ls, upper) = layers(&e);
+    let mut props = ls.iter().find(|l| l.id == upper).unwrap().props.clone();
+    props.opacity = 0.5;
+    e.send(Command::Layer(LayerCommand::SetProps { id: upper, props }));
+    e.send(Command::SetColor([0.0, 0.0, 1.0, 1.0]));
+    draw_line(&e, 150.0, true);
+    e.send(Command::Layer(LayerCommand::MergeDown { id: upper }));
+    let (merged, active) = layers(&e);
+    assert_eq!(merged.len(), 1);
+    assert_eq!(active, lower);
+    let blue = pick_active(&e, 128.0, 150.0);
+    assert!(blue[2] > 0.97 && (blue[3] - 0.5).abs() < 0.03, "upper merged at its opacity: {blue:?}");
+    let red = pick_active(&e, 128.0, 100.0);
+    assert!(red[0] > 0.97 && red[3] > 0.99, "lower kept: {red:?}");
+    e.send(Command::Undo);
+    let (restored, _) = layers(&e);
+    assert_eq!(restored.len(), 2);
+    e.send(Command::Layer(LayerCommand::SetActive { id: lower }));
+    assert_eq!(pick_active(&e, 128.0, 150.0)[3], 0.0, "lower layer's pixels restored");
+}
+
+#[test]
+fn merge_down_on_bottom_layer_does_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let e = start(dir.path());
+    let (_, only) = layers(&e);
+    e.send(Command::Layer(LayerCommand::MergeDown { id: only }));
+    let evs = events(&e);
+    assert!(evs.iter().all(|ev| !matches!(ev, Event::LayersChanged { .. } | Event::UndoState { .. })), "no change: {evs:?}");
+}
+
+#[test]
+fn hide_others_toggles() {
+    let dir = tempfile::tempdir().unwrap();
+    let e = start(dir.path());
+    e.send(Command::Layer(LayerCommand::Add));
+    e.send(Command::Layer(LayerCommand::Add));
+    let (_, active) = layers(&e);
+    e.send(Command::Layer(LayerCommand::HideOthers { id: active }));
+    let (ls, _) = layers(&e);
+    assert!(ls.iter().all(|l| l.props.visible == (l.id == active)), "{ls:?}");
+    e.send(Command::Layer(LayerCommand::HideOthers { id: active }));
+    assert!(layers(&e).0.iter().all(|l| l.props.visible), "second time shows all again");
+    e.send(Command::Undo);
+    assert!(layers(&e).0.iter().all(|l| l.props.visible == (l.id == active)), "undo is one step");
+}
+
+#[test]
+fn rename_document_moves_file_and_journal() {
+    let dir = tempfile::tempdir().unwrap();
+    let e = start(dir.path());
+    draw_line(&e, 100.0, true);
+    e.send(Command::Save);
+    e.send(Command::RenameDocument("Sketch 2".into()));
+    let opened = events(&e).into_iter().rev().find_map(|ev| match ev {
+        Event::DocumentOpened { path, .. } => Some(path),
+        _ => None,
+    }).expect("DocumentOpened after rename");
+    assert_eq!(opened, dir.path().join("Sketch 2.pesto"));
+    assert!(opened.exists());
+    assert!(!dir.path().join("doc.pesto").exists());
+    assert!(!dir.path().join("doc.journal").exists());
+    draw_line(&e, 140.0, true);
+    e.send(Command::Undo);
+    assert!(events(&e).contains(&Event::UndoState { can_undo: true, can_redo: true }), "undo history survives the rename");
+}
+
+#[test]
+fn brush_preview_png_has_stroke_pixels() {
+    let dir = tempfile::tempdir().unwrap();
+    let e = start(dir.path());
+    e.send(Command::RenderBrushPreview { id: "pesto.builtin.round".into(), width: 200, height: 60, size_px: 12.0, color: [0.0, 0.0, 0.0, 1.0] });
+    let (id, png) = events(&e).into_iter().find_map(|ev| match ev {
+        Event::BrushPreview { id, png } => Some((id, png)),
+        _ => None,
+    }).expect("no BrushPreview");
+    assert_eq!(id, "pesto.builtin.round");
+    let img = image::load_from_memory(&png).unwrap().to_rgba8();
+    assert_eq!(img.dimensions(), (200, 60));
+    assert_eq!(img.get_pixel(0, 0)[3], 0, "transparent background");
+    let inked = img.pixels().filter(|p| p[3] > 128).count();
+    assert!(inked > 200, "stroke pixels: {inked}");
+    // The document is untouched.
+    assert_eq!(darkest_on_row(&frame(&e), 30), 255);
+}
