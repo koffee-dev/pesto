@@ -12,7 +12,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.shape.RoundedCornerShape
 import pesto.state.EditorState
+import pesto.state.clockMs
+import pesto.ui.kit.FrescoText
+import kotlin.math.roundToInt
 import pesto.ui.kit.ToastHost
 import pesto.ui.panels.LayerPropertiesPanel
 import pesto.ui.theme.Fresco
@@ -73,6 +77,9 @@ fun EditorScreen(
         } else {
             ExitFullScreenButton(ui, Modifier.align(Alignment.TopEnd).padding(8.dp))
         }
+        if (ui.experimental.latencyOverlay) {
+            LatencyOverlay(state, Modifier.align(Alignment.TopEnd).padding(top = top + 8.dp, end = right + 120.dp))
+        }
         ToastHost(ui.toasts, Modifier.align(Alignment.TopCenter).padding(top = top + 16.dp))
         EditorPopovers(state, ui)
     }
@@ -88,5 +95,18 @@ private fun HoverCursor(state: EditorState, modifier: Modifier) {
         val at = Offset(h.first, h.second)
         drawCircle(Color.Black.copy(alpha = 0.6f), r + 1.dp.toPx(), at, style = Stroke(1.dp.toPx()))
         drawCircle(Color.White, r, at, style = Stroke(1.dp.toPx()))
+    }
+}
+
+/** Settings > Experimental latency overlay: input-to-present and frame time over the last 2 s. */
+@Composable
+fun LatencyOverlay(state: EditorState, modifier: Modifier = Modifier) {
+    state.lastFrameStats // read so the overlay recomposes with every frame's stats
+    val s = state.frameStats.summary(clockMs())
+    Box(modifier.background(Color.Black.copy(alpha = 0.6f), RoundedCornerShape(4.dp)).padding(horizontal = 10.dp, vertical = 6.dp)) {
+        FrescoText(
+            "Latency p50 ${s.latencyP50.roundToInt()} ms · p95 ${s.latencyP95.roundToInt()} ms   Frame p95 ${s.frameP95.roundToInt()} ms",
+            style = Fresco.type.value, color = Color.White,
+        )
     }
 }

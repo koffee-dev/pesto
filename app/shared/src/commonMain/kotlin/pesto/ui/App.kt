@@ -19,6 +19,10 @@ import pesto.platform.Haptics
 import pesto.state.EditorState
 import pesto.ui.editor.EditorScreen
 import pesto.ui.editor.UiState
+import pesto.ui.settings.ExperimentalHost
+import pesto.ui.settings.ExperimentalTab
+import pesto.ui.settings.SettingsScreen
+import pesto.ui.settings.SettingsTab
 import pesto.ui.theme.FrescoTheme
 import kotlin.math.roundToInt
 
@@ -30,6 +34,8 @@ class AppHost(
     /** Lets the user pick an image; calls back with a readable file path, or never if cancelled. */
     val pickImage: (onPicked: (String) -> Unit) -> Unit,
     val screenSize: Pair<Int, Int>,
+    /** Settings > Experimental: input recordings and the device report. */
+    val experimental: ExperimentalHost,
 )
 
 private enum class Screen { Home, Editor }
@@ -54,7 +60,6 @@ fun App(
     model: AppModel,
     host: AppHost,
     canvas: @Composable (Modifier) -> Unit,
-    onSettings: () -> Unit = {},
 ) {
     val engine = model.engine
     val state = model.state
@@ -105,8 +110,18 @@ fun App(
                     documents = host.listDocuments()
                     screen = Screen.Home
                 },
-                onSettings = onSettings,
+                onSettings = { model.ui.close(); model.ui.settingsOpen = true },
                 canvas = canvas,
+            )
+        }
+        if (model.ui.settingsOpen) {
+            SettingsScreen(
+                tabs = listOf(
+                    SettingsTab("Experimental") {
+                        ExperimentalTab(engine, model.ui, controller.gestureConfig, { controller.gestureConfig = it }, host.experimental)
+                    },
+                ),
+                onClose = { model.ui.settingsOpen = false },
             )
         }
     } }

@@ -16,6 +16,8 @@ import androidx.compose.ui.window.application
 import androidx.compose.ui.unit.dp
 import com.sun.jna.Native
 import pesto.canvas.DesktopCanvasHost
+import pesto.debug.ReportExporter
+import pesto.ui.settings.ExperimentalHost
 import pesto.canvas.PenSource
 import pesto.canvas.Shortcut
 import pesto.canvas.dragModeFor
@@ -103,6 +105,19 @@ fun main() = application {
                     dialog.file?.let { onPicked(File(dialog.directory, it).path) }
                 },
                 screenSize = 2200 to 1440,
+                experimental = ExperimentalHost(
+                    recordingPath = { File(File(home, "recordings").apply { mkdirs() }, "session-${stamp()}.pinput").path },
+                    exportReport = {
+                        runCatching {
+                            val device = mapOf(
+                                "os" to "${System.getProperty("os.name")} ${System.getProperty("os.version")}",
+                                "java" to System.getProperty("java.version"),
+                            )
+                            val recordings = File(home, "recordings").listFiles()?.toList().orEmpty()
+                            ReportExporter.export(File(home, "reports"), device, model.state.frameStats, recordings, stamp()).path
+                        }.getOrNull()
+                    },
+                ),
             ),
             canvas = { modifier ->
                 DesktopCanvasHost(
@@ -119,3 +134,5 @@ fun main() = application {
         )
     }
 }
+
+private fun stamp(): String = java.text.SimpleDateFormat("yyyyMMdd-HHmmss", java.util.Locale.US).format(java.util.Date())

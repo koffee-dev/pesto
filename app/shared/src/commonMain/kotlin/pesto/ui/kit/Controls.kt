@@ -184,3 +184,17 @@ fun Accordion(
         if (expanded) Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp), content = content)
     }
 }
+
+/** Fresco's rounded text button: blue fill when [primary], outlined otherwise. */
+@Composable
+fun PillButton(label: String, modifier: Modifier = Modifier, primary: Boolean = false, enabled: Boolean = true, onClick: () -> Unit) {
+    val c = Fresco.colors
+    Box(
+        modifier.height(32.dp).clip(CircleShape)
+            .background(if (primary) c.accent else Color.Transparent)
+            .border(if (primary) 0.dp else 1.5.dp, c.icon, CircleShape)
+            .clickable(enabled = enabled, interactionSource = null, indication = null, role = Role.Button, onClick = onClick)
+            .padding(horizontal = 16.dp).alpha(if (enabled) 1f else 0.4f),
+        contentAlignment = Alignment.Center,
+    ) { FrescoText(label, style = Fresco.type.row.copy(fontWeight = FontWeight.SemiBold), color = if (primary) Color.White else c.text) }
+}

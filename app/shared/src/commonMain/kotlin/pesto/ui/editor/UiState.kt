@@ -13,6 +13,15 @@ enum class Popover { Brushes, BrushSettings, Color, SizeWell, FlowWell, Smoothin
 /** Panels docked on the right; they stay open while drawing. */
 enum class SidePanel { Layers, LayerProperties, Precision }
 
+/** Settings > Experimental (debug tools for device checkpoints). */
+class ExperimentalSettings {
+    var latencyOverlay by mutableStateOf(false)
+    var recording by mutableStateOf(false)
+    /** 0 Light, 1 Medium, 2 Firm. */
+    var pressurePreset by mutableStateOf(1)
+    var lastReport by mutableStateOf<String?>(null)
+}
+
 /** Editor UI state that the engine never sees. */
 class UiState {
     var popover by mutableStateOf<Popover?>(null)
@@ -26,6 +35,8 @@ class UiState {
     var dark by mutableStateOf(true)
     val toasts = ToastState()
     val positions = PanelPositions()
+    val experimental = ExperimentalSettings()
+    var settingsOpen by mutableStateOf(false)
 
     /** Opens [p] pointing at [anchor], or closes it when it is already open. */
     fun toggle(p: Popover, anchor: Rect) {

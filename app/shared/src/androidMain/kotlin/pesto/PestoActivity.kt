@@ -1,6 +1,14 @@
 package pesto
 
+import android.content.Intent
+import android.os.Build
 import android.os.Bundle
+import androidx.core.content.FileProvider
+import pesto.debug.ReportExporter
+import pesto.ui.settings.ExperimentalHost
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import android.provider.OpenableColumns
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -66,11 +74,39 @@ open class PestoActivity : ComponentActivity() {
                     deleteDocument = store::delete,
                     pickImage = { callback -> onImagePicked = callback; pickImage.launch("image/*") },
                     screenSize = maxOf(metrics.widthPixels, metrics.heightPixels) to minOf(metrics.widthPixels, metrics.heightPixels),
+                    experimental = ExperimentalHost(
+                        recordingPath = { File(recordingsDir(), "session-${stamp()}.pinput").path },
+                        exportReport = { shareReport(model) },
+                    ),
                 ),
                 canvas = { modifier -> AndroidCanvasHost(engine, model.controller, modifier) },
             )
         }
     }
+
+    private fun recordingsDir() = File(filesDir, "recordings").apply { mkdirs() }
+
+    private fun stamp() = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
+
+    /** Writes the device report zip and opens the share sheet for it (FileProvider `reports`). */
+    private fun shareReport(model: AppModel): String? = runCatching {
+        val m = resources.displayMetrics
+        val device = buildMap {
+            put("manufacturer", Build.MANUFACTURER)
+            put("model", Build.MODEL)
+            put("android", "${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})")
+            if (Build.VERSION.SDK_INT >= 31) put("soc", "${Build.SOC_MANUFACTURER} ${Build.SOC_MODEL}")
+            put("screen_px", "${m.widthPixels}x${m.heightPixels}")
+            put("density", m.density.toString())
+        }
+        val zip = ReportExporter.export(File(cacheDir, "reports"), device, model.state.frameStats,
+            recordingsDir().listFiles()?.toList().orEmpty(), stamp())
+        val uri = FileProvider.getUriForFile(this, "$packageName.reports", zip)
+        val send = Intent(Intent.ACTION_SEND).setType("application/zip")
+            .putExtra(Intent.EXTRA_STREAM, uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        startActivity(Intent.createChooser(send, "Share Pesto report"))
+        zip.path
+    }.getOrNull()
 
     /** Emulators only have a software Vulkan that cannot present; use GLES there. */
     private fun isEmulator() = android.os.Build.HARDWARE.let { it == "ranchu" || it == "goldfish" } ||

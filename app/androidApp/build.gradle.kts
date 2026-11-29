@@ -22,6 +22,8 @@ val cargoBuildAndroid by tasks.registering(Exec::class) {
 android {
     namespace = "pesto.app"
     compileSdk = 37
+    // Lets AGP strip the engine's debug symbols when packaging (unstripped copies stay in build/).
+    ndkVersion = "29.0.14206865"
     defaultConfig {
         applicationId = "pesto.app"
         minSdk = 30
@@ -30,6 +32,14 @@ android {
         versionName = "0.1.0"
     }
     sourceSets["main"].assets.srcDir(engineDir.resolve("assets"))
+    buildTypes {
+        // Checkpoint builds (scripts/make-checkpoint.ps1): optimised and not debuggable, so drawing
+        // performance matches a shipped app; signed with the debug key for sideloading.
+        release {
+            isMinifyEnabled = false
+            signingConfig = signingConfigs.getByName("debug")
+        }
+    }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_21
         targetCompatibility = JavaVersion.VERSION_21

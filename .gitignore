@@ -12,3 +12,4 @@ app/androidApp/src/main/jniLibs/
 engine/pesto-engine/tests/golden/*.actual.png
 docs/research/screens/raw/
 docs/research/screens/web/
+dist/
