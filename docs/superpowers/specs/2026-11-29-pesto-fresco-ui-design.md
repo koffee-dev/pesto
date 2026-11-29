@@ -171,8 +171,8 @@ pen buttons, keyboard shortcuts) sit behind small platform hooks.
 - Interaction tests for the kit (slider stepping/reset, wells, popover dismissal, Touch Shortcut
   state machine).
 - Emulator run of the full flow (home > new > draw > panels > settings > back).
-- Owner checkpoint on the MovinkPad: the first APK goes out after this project, together with the
-  drawing-core checkpoint list (feel, latency, pressure).
+- Owner checkpoints on the MovinkPad after stages 1 and 3 (4.9); the stage-1 APK carries the
+  drawing-core checklist (feel, latency, pressure).
 
 ## 6. Decided by the owner
 - Windows 5.7 layout and dark theme; light theme only as the Appearance option.
