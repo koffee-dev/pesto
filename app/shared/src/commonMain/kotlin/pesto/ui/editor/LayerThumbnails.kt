@@ -11,6 +11,16 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.zIndex
+import kotlin.math.roundToInt
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -30,25 +40,54 @@ import pesto.ui.theme.FrescoMetrics
 
 private val SelectedInner = Color(0xFFB5D3F7)
 
-/** Fresco's floating layer stack beside the taskbar: 62 dp thumbnails, topmost layer first. */
+/** Thumbnail pitch: 62 dp tile + 11 dp gap, as captured. */
+private val Pitch = 73.dp
+
+/**
+ * Fresco's floating layer stack beside the taskbar: 62 dp thumbnails, topmost layer first (the
+ * engine lists layers bottom to top). Long-press and drag a thumbnail to reorder.
+ */
 @Composable
 fun LayerThumbnails(state: EditorState, modifier: Modifier = Modifier) {
     LaunchedEffect(state.layers, state.canUndo, state.canRedo) { state.requestThumbnails(124) }
+    val shown = state.layers.asReversed()
+    var dragId by remember { mutableStateOf<Long?>(null) }
+    var dragDy by remember { mutableStateOf(0f) }
+    val pitchPx = with(LocalDensity.current) { Pitch.toPx() }
     Column(
         modifier.width(80.dp).background(Fresco.colors.panel, RoundedCornerShape(2.dp)).padding(9.dp),
         verticalArrangement = Arrangement.spacedBy(11.dp),
     ) {
-        for (layer in state.layers) {
-            Thumbnail(layer, state.thumbnails[layer.id], layer.id == state.activeLayer) { state.selectLayer(layer.id) }
+        for ((uiIndex, layer) in shown.withIndex()) {
+            val dragging = dragId == layer.id
+            Thumbnail(
+                layer, state.thumbnails[layer.id], layer.id == state.activeLayer,
+                Modifier.zIndex(if (dragging) 1f else 0f).offset { IntOffset(0, if (dragging) dragDy.roundToInt() else 0) }
+                    .pointerInput(layer.id, shown.size) {
+                        detectDragGesturesAfterLongPress(
+                            onDragStart = { dragId = layer.id; dragDy = 0f; state.hapticTick() },
+                            onDrag = { ch, d -> ch.consume(); dragDy += d.y },
+                            onDragEnd = {
+                                val target = (uiIndex + (dragDy / pitchPx).roundToInt()).coerceIn(0, shown.size - 1)
+                                if (target != uiIndex) {
+                                    state.moveLayer(layer.id, shown.size - 1 - target)
+                                    state.hapticTick()
+                                }
+                                dragId = null; dragDy = 0f
+                            },
+                            onDragCancel = { dragId = null; dragDy = 0f },
+                        )
+                    },
+            ) { state.selectLayer(layer.id) }
         }
         PaperThumbnail()
     }
 }
 
 @Composable
-private fun Thumbnail(layer: LayerInfo, png: ByteArray?, selected: Boolean, onClick: () -> Unit) {
+private fun Thumbnail(layer: LayerInfo, png: ByteArray?, selected: Boolean, modifier: Modifier, onClick: () -> Unit) {
     val bitmap = remember(png) { png?.let(::decodeImage) }
-    Box(Modifier.size(FrescoMetrics.thumb)) {
+    Box(modifier.size(FrescoMetrics.thumb)) {
         Box(
             Modifier.matchParentSize()
                 .clickable(interactionSource = null, indication = null, role = Role.Button, onClickLabel = null, onClick = onClick)
@@ -59,7 +98,8 @@ private fun Thumbnail(layer: LayerInfo, png: ByteArray?, selected: Boolean, onCl
             else Box(Modifier.matchParentSize().semanticsLabel("Layer ${layer.name}"))
         }
         if (!layer.visible) {
-            Box(Modifier.align(Alignment.TopEnd).padding(3.dp).size(18.dp).background(Fresco.colors.chrome, CircleShape), contentAlignment = Alignment.Center) {
+            Box(Modifier.align(Alignment.TopEnd).padding(3.dp).size(18.dp).background(Fresco.colors.chrome, CircleShape).testTag("hidden-badge-${layer.id}"),
+                contentAlignment = Alignment.Center) {
                 FrescoIcon(FrescoIcons.EyeOff, null, size = 12.dp)
             }
         }

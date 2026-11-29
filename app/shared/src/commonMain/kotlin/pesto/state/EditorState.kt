@@ -63,7 +63,7 @@ data class BrushSettings(val size: Float, val flow: Float, val opacity: Float, v
 /** Editor UI state, fed by engine events; user actions become engine commands. */
 class EditorState(
     private val engine: EngineApi,
-    haptics: () -> Unit = pesto.platform.Haptics::tick,
+    private val haptics: () -> Unit = pesto.platform.Haptics::tick,
     private val store: SettingsStore = MemorySettingsStore(),
 ) {
     /** Brushes starred in the Brushes panel. */
@@ -399,6 +399,16 @@ class EditorState(
     fun deleteLayer(id: Long) = engine.command(Commands.deleteLayer(id))
     fun clearLayer(id: Long) = engine.command(Commands.clearLayer(id))
     fun moveLayer(id: Long, to: Int) = engine.command(Commands.moveLayer(id, to))
+    fun duplicateLayer(id: Long) = engine.command(Commands.duplicateLayer(id))
+    fun mergeDown(id: Long) = engine.command(Commands.mergeDown(id))
+    fun hideOthers(id: Long) = engine.command(Commands.hideOthers(id))
+    fun renameLayer(id: Long, name: String) {
+        val clean = name.trim()
+        if (clean.isNotEmpty()) layer(id)?.let { engine.command(Commands.setLayerProps(id, it.props().copy(name = clean))) }
+    }
+
+    /** Haptic tick for UI snaps (layer reorder drops). */
+    fun hapticTick() = haptics()
 
     fun toggleVisible(id: Long) = layer(id)?.let { engine.command(Commands.setLayerProps(id, it.props().copy(visible = !it.visible))) }
     fun toggleLock(id: Long) = layer(id)?.let { engine.command(Commands.setLayerProps(id, it.props().copy(locked = !it.locked))) }

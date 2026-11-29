@@ -52,8 +52,8 @@ private fun WellSlider(title: String, value: Float, range: ClosedFloatingPointRa
 }
 
 /**
- * Fresco's Layer actions menu, in Fresco's order. Entries without engine support are disabled
- * until their task lands (Duplicate/Merge down: stage-2 Task 11).
+ * Fresco's Layer actions menu, in Fresco's order. Clipboard, multi-select and layer-type entries
+ * are disabled until their features exist.
  */
 @Composable
 private fun LayerActionsMenu(state: EditorState, ui: UiState) {
@@ -64,12 +64,12 @@ private fun LayerActionsMenu(state: EditorState, ui: UiState) {
         item(if (active?.visible == false) FrescoIcons.Eye else FrescoIcons.EyeOff,
             if (active?.visible == false) "Show layer" else "Hide layer", active != null,
             act { active?.let { state.toggleVisible(it.id) } })
-        item(FrescoIcons.HideOthers, "Hide all other layers", enabled = false) {}
+        item(FrescoIcons.HideOthers, "Hide all other layers", active != null && state.layers.size > 1, act { active?.let { state.hideOthers(it.id) } })
         item(FrescoIcons.Trash, "Delete layer", state.layers.size > 1, act { active?.let { state.deleteLayer(it.id) } })
         divider()
         item(FrescoIcons.Paste, "Paste from clipboard", enabled = false) {}
         item(FrescoIcons.SelectMultiple, "Select multiple", enabled = false) {}
-        item(FrescoIcons.Duplicate, "Duplicate layer", enabled = false) {}
+        item(FrescoIcons.Duplicate, "Duplicate layer", active != null, act { active?.let { state.duplicateLayer(it.id) } })
         item(FrescoIcons.Copy, "Copy layer", enabled = false) {}
         item(FrescoIcons.Cut, "Cut layer", enabled = false) {}
         divider()
@@ -78,6 +78,8 @@ private fun LayerActionsMenu(state: EditorState, ui: UiState) {
         item(FrescoIcons.Trash, "Clear layer", active != null, act { active?.let { state.clearLayer(it.id) } })
         divider()
         item(FrescoIcons.ConvertPixel, "Convert to pixel layer", enabled = false) {}
-        item(FrescoIcons.MergeDown, "Merge down", enabled = false) {}
+        // Engine order is bottom to top: the bottom layer has nothing to merge into.
+        item(FrescoIcons.MergeDown, "Merge down", active != null && state.layers.firstOrNull()?.id != active.id,
+            act { active?.let { state.mergeDown(it.id) } })
     }
 }
