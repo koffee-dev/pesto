@@ -234,3 +234,21 @@ fn journal_replays_groups_and_masks() {
     let c = pick(&e, 80.0);
     assert!(c[0] > 0.95 && c[1] > 0.95 && c[2] > 0.95, "mask strokes recovered: {c:?}");
 }
+
+#[test]
+fn moving_a_top_level_layer_next_to_a_group_never_lands_inside_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let e = start(dir.path());
+    let (bottom, top, g) = runtime_group(&e);
+    e.send(Command::Layer(LayerCommand::Add));
+    let (_, extra) = layers(&e);
+    // Thumbnail drag of the top layer to the group's slot (list index of the group entry = 2).
+    e.send(Command::Layer(LayerCommand::Move { id: extra, to: 2 }));
+    let (ls, _) = layers(&e);
+    let order: Vec<LayerId> = ls.iter().map(|l| l.id).collect();
+    assert_eq!(order, vec![extra, bottom, top, g], "moved below the whole group, not into its contents");
+    assert_eq!(ls.iter().find(|l| l.id == extra).unwrap().parent, None);
+    e.send(Command::Undo);
+    let order: Vec<LayerId> = layers(&e).0.iter().map(|l| l.id).collect();
+    assert_eq!(order, vec![bottom, top, g, extra]);
+}

@@ -885,7 +885,9 @@ impl Core {
                 d.undo.push(UndoRecord::AddLayer { id, index, layer: None });
                 ActionKind::LayerAdd
             }
-            LayerCommand::Move { id, to } if d.doc.is_group(id) || d.doc.layer(id).is_some_and(|l| l.parent.is_some()) => {
+            // With groups present, every move keeps group runs intact (a plain index move could
+            // drop a layer between a group's contents and its entry).
+            LayerCommand::Move { id, to } if d.doc.layers.iter().any(|l| l.kind == crate::doc::LayerKind::Group) => {
                 let before = d.doc.arrangement();
                 if d.doc.move_tree(id, to).is_err() || d.doc.arrangement() == before {
                     return;

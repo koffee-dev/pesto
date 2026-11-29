@@ -188,11 +188,9 @@ impl Document {
     pub fn move_tree(&mut self, id: LayerId, to: usize) -> Result<(), DocError> {
         let parent = self.layer(id).ok_or(DocError::NotFound)?.parent;
         let sibs: Vec<LayerId> = self.children(parent).into_iter().filter(|s| *s != id).collect();
-        let len = self.subtree_range(id).map_or(1, |r| r.len());
-        // Sibling slot whose start is nearest the requested entry position.
-        let target = to.saturating_sub(len - 1);
         let run = self.take_run(id)?;
-        let slot = sibs.iter().filter(|s| self.subtree_range(**s).is_some_and(|r| r.start < target)).count();
+        // Goes above every sibling whose entry sits below the requested index.
+        let slot = sibs.iter().filter(|s| self.index_of(**s).is_some_and(|i| i < to)).count();
         let at = self.slot_index(parent, slot);
         self.insert_run(at, run);
         Ok(())
