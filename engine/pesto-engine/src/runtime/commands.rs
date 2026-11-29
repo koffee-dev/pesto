@@ -1,6 +1,6 @@
 //! Messages between the UI and the engine. Low-frequency commands also travel as JSON from Kotlin.
 
-use crate::brush::StrokeDefaults;
+use crate::brush::{BrushPreset, StrokeDefaults};
 use crate::doc::{LayerId, LayerKind, LayerProps, PaintBlock};
 use crate::geom::ViewTransform;
 use crate::input::{InputSample, StrokePhase, ToolKind};
@@ -45,6 +45,12 @@ pub enum Command {
     ImportImageFile(PathBuf),
     /// Asks for `Event::Brushes`.
     RequestBrushes,
+    /// Asks for `Event::BrushPreset` with the full preset (brush lab).
+    RequestBrushPreset(String),
+    /// Adds or replaces a preset in the loaded library (brush lab edits apply live).
+    UpsertBrush(BrushPreset),
+    /// Writes a library preset (and the tip/grain images it uses) as `<dir>/<id>.pbrush`.
+    SaveBrush { id: String, dir: PathBuf },
     /// Layer thumbnail as PNG, at most `max` px on its long side.
     RequestThumbnail { layer: LayerId, max: u32 },
     /// App went to the background: finish any stroke and save.
@@ -80,6 +86,7 @@ pub enum Event {
     LayersChanged { layers: Vec<LayerInfo>, active: LayerId },
     Thumbnail { layer: LayerId, png: Vec<u8> },
     Brushes(Vec<BrushSummary>),
+    BrushPreset(BrushPreset),
     UndoState { can_undo: bool, can_redo: bool },
     StrokeRejected { reason: PaintBlock },
     Saved { path: PathBuf },

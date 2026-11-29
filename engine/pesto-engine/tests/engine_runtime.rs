@@ -162,3 +162,35 @@ fn brushes_are_listed_on_request() {
     assert!(list.iter().any(|b| b.id == "pesto.sketch.pencil" && b.category == "Sketching"));
     assert!(list.len() >= 13);
 }
+
+#[test]
+fn brush_presets_can_be_edited_live_and_saved() {
+    let dir = tempfile::tempdir().unwrap();
+    let brushes = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../assets/brushes");
+    let e = Engine::start(EngineConfig { cache_dir: dir.path().join("cache"), brushes_dir: Some(brushes), ..Default::default() });
+    e.send(Command::RequestBrushPreset("pesto.sketch.pencil".into()));
+    let mut preset = events(&e).into_iter().find_map(|ev| match ev {
+        Event::BrushPreset(p) => Some(p),
+        _ => None,
+    }).expect("no BrushPreset event");
+    assert_eq!(preset.id, "pesto.sketch.pencil");
+    preset.spacing = 0.33;
+    e.send(Command::UpsertBrush(preset.clone()));
+    e.send(Command::RequestBrushPreset("pesto.sketch.pencil".into()));
+    let again = events(&e).into_iter().find_map(|ev| match ev {
+        Event::BrushPreset(p) => Some(p),
+        _ => None,
+    }).unwrap();
+    assert_eq!(again.spacing, 0.33);
+
+    let out = dir.path().join("user-brushes");
+    std::fs::create_dir_all(&out).unwrap();
+    preset.id = "user.my_pencil".into();
+    e.send(Command::UpsertBrush(preset.clone()));
+    e.send(Command::SaveBrush { id: preset.id.clone(), dir: out.clone() });
+    e.sync();
+    let lib = pesto_engine::brush::library::Library::load_dir(&out);
+    let saved = lib.presets.iter().find(|p| p.id == "user.my_pencil").expect("saved brush not loadable");
+    assert_eq!(saved.spacing, 0.33);
+    assert!(lib.tips.iter().any(|(n, _)| n == "tips/pencil.png"), "tip image not saved with the brush");
+}

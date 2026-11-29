@@ -269,6 +269,19 @@ impl Core {
                 Err(e) => self.error(format!("cannot read {}: {e}", path.display())),
             },
             Command::RequestThumbnail { layer, max } => self.thumbnail(layer, max),
+            Command::RequestBrushPreset(id) => {
+                let preset = self.library.get(&id);
+                self.events.push(Event::BrushPreset(preset));
+            }
+            Command::UpsertBrush(preset) => {
+                self.library.upsert(preset);
+                self.handle(Command::RequestBrushes);
+            }
+            Command::SaveBrush { id, dir } => {
+                if let Err(e) = self.library.save(&id, &dir) {
+                    self.error(format!("saving brush {id}: {e}"));
+                }
+            }
             Command::RequestBrushes => {
                 let list = self.library.presets.iter().map(|p| BrushSummary { id: p.id.clone(), name: p.name.clone(), category: p.category.clone(), defaults: p.defaults }).collect();
                 self.events.push(Event::Brushes(list));

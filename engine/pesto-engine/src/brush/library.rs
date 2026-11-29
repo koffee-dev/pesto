@@ -2,7 +2,7 @@
 
 use super::model::{BrushPreset, TipShape};
 use crate::stroke_render::{GrayImage, ATLAS_SIZE};
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
 pub const BUILTIN_ROUND: &str = "pesto.builtin.round";
@@ -66,6 +66,48 @@ impl Library {
         self.presets.retain(|p| p.id != preset.id);
         self.presets.push(preset);
         Ok(())
+    }
+
+    /// Adds `preset`, replacing any preset with the same id.
+    pub fn upsert(&mut self, preset: BrushPreset) {
+        match self.presets.iter_mut().find(|p| p.id == preset.id) {
+            Some(p) => *p = preset,
+            None => self.presets.push(preset),
+        }
+    }
+
+    /// Writes the preset with `id` and the images it references as `<dir>/<id>.pbrush`.
+    pub fn save(&self, id: &str, dir: &Path) -> Result<PathBuf, String> {
+        let preset = self.presets.iter().find(|p| p.id == id).ok_or_else(|| format!("no brush {id}"))?;
+        let path = dir.join(format!("{id}.pbrush"));
+        let file = std::fs::File::create(&path).map_err(|e| e.to_string())?;
+        let mut zip = zip::ZipWriter::new(file);
+        let opts = zip::write::SimpleFileOptions::default();
+        let err = |e: zip::result::ZipError| e.to_string();
+        zip.start_file("brush.json", opts).map_err(err)?;
+        zip.write_all(&serde_json::to_vec_pretty(preset).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+        let mut images: Vec<(&str, &GrayImage)> = Vec::new();
+        if let TipShape::Bitmap { image } = &preset.tip {
+            if let Some((n, img)) = self.tips.iter().find(|(n, _)| n == image) {
+                images.push((n, img));
+            }
+        }
+        if let Some(t) = &preset.texture {
+            if let Some((n, img)) = self.grains.iter().find(|(n, _)| n == &t.grain) {
+                images.push((n, img));
+            }
+        }
+        for (name, img) in images {
+            let mut png_bytes = Vec::new();
+            image::GrayImage::from_raw(img.size, img.size, img.data.clone())
+                .ok_or("bad image size")?
+                .write_to(&mut std::io::Cursor::new(&mut png_bytes), image::ImageFormat::Png)
+                .map_err(|e| e.to_string())?;
+            zip.start_file(name, opts).map_err(err)?;
+            zip.write_all(&png_bytes).map_err(|e| e.to_string())?;
+        }
+        zip.finish().map_err(err)?;
+        Ok(path)
     }
 
     /// The preset with `id`, or the built-in round brush.
