@@ -19,6 +19,7 @@ import pesto.ui.kit.Popover as PopoverBox
 import pesto.ui.kit.PopoverSide
 import pesto.ui.kit.SliderRow
 import pesto.ui.panels.BrushesPanel
+import pesto.ui.panels.ColorPanel
 import pesto.ui.theme.Fresco
 import kotlin.math.roundToInt
 
@@ -33,7 +34,7 @@ fun EditorPopovers(state: EditorState, ui: UiState, onAddBrushes: () -> Unit) {
     PopoverBox(ui.popoverAnchor, side, onDismiss = ui::close) {
         when (p) {
             Popover.Brushes -> BrushesPanel(state, onSelected = ui::close, onAddBrushes = { ui.close(); onAddBrushes() })
-            Popover.Color -> ColorSliders(state)
+            Popover.Color -> ColorPanel(state)
             Popover.SizeWell -> WellSlider("Brush size", state.current.size, 1f..1000f, 1f, { "${it.roundToInt()} px" }, state::setSize)
             Popover.FlowWell -> WellSlider("Flow", state.current.flow * 100f, 1f..100f, 1f, { "${it.roundToInt()}%" }) { state.setFlow(it / 100f) }
             Popover.SmoothingWell -> WellSlider("Smoothing", state.current.smoothing, 0f..100f, 1f, { "${it.roundToInt()}" }, state::setSmoothing)
@@ -47,22 +48,6 @@ fun EditorPopovers(state: EditorState, ui: UiState, onAddBrushes: () -> Unit) {
 private fun WellSlider(title: String, value: Float, range: ClosedFloatingPointRange<Float>, step: Float, format: (Float) -> String, onChange: (Float) -> Unit) {
     Column(Modifier.width(240.dp).padding(16.dp)) {
         SliderRow(title, value, range, step, default = value, format = format, onChange = onChange)
-    }
-}
-
-/** HSB and opacity sliders; stage-2 Task 10 replaces them with Fresco's Color panel. */
-@Composable
-private fun ColorSliders(state: EditorState) {
-    val c = state.color
-    Column(Modifier.width(260.dp).padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            FrescoText("Color", Modifier.weight(1f), style = Fresco.type.title)
-            Box(Modifier.size(28.dp).background(c.toColor(), CircleShape))
-        }
-        SliderRow("Hue", c.h, 0f..360f, 1f, 0f, { "${it.roundToInt()}°" }, { state.setColor(c.copy(h = it)) })
-        SliderRow("Saturation", c.s * 100f, 0f..100f, 1f, 0f, { "${it.roundToInt()}%" }, { state.setColor(c.copy(s = it / 100f)) })
-        SliderRow("Brightness", c.v * 100f, 0f..100f, 1f, 0f, { "${it.roundToInt()}%" }, { state.setColor(c.copy(v = it / 100f)) })
-        SliderRow("Opacity", c.a * 100f, 0f..100f, 1f, 100f, { "${it.roundToInt()}%" }, { state.setColor(c.copy(a = it / 100f)) })
     }
 }
 

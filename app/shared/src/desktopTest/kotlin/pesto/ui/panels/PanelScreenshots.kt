@@ -71,4 +71,11 @@ class PanelScreenshots {
         state.padStroke(270, 110, samples)
         shoot("brush-settings", 330, 820, engine, state) { BrushSettingsContent(state) }
     }
+
+    @Test
+    fun colorPanel() = withEngine { engine, state ->
+        state.setColor(pesto.state.Hsva(210f, 0.8f, 0.85f, 1f))
+        listOf(0f, 40f, 120f, 280f).forEach { state.addRecentColor(pesto.state.Hsva(it, 0.7f, 0.8f, 1f)) }
+        shoot("color-panel", 360, 560, engine, state) { ColorPanel(state) }
+    }
 }
