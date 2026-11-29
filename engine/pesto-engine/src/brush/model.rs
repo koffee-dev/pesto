@@ -137,6 +137,31 @@ impl Default for StrokeDefaults {
     }
 }
 
+/// How a vector brush's swept nib is shaped. Strokes store their style, so editing a preset only
+/// changes later strokes (as in Fresco).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct VectorStyle {
+    /// 0..1; 1 = round nib, lower = flatter.
+    pub roundness: f32,
+    /// Nib angle in degrees (fixed in canvas space, like a chisel pen).
+    pub angle_deg: f32,
+    /// Fraction of the stroke's length the beginning tapers over, 0..1.
+    pub begin_taper: f32,
+    /// Fraction of the stroke's length the end tapers over, 0..1.
+    pub end_taper: f32,
+    /// 0..1; how much stylus pressure changes the width (1 = full range).
+    pub pressure: f32,
+    /// Width at zero pressure, as a fraction of the brush size.
+    pub min_width: f32,
+}
+
+impl Default for VectorStyle {
+    fn default() -> Self {
+        Self { roundness: 1.0, angle_deg: 0.0, begin_taper: 0.0, end_taper: 0.0, pressure: 1.0, min_width: 0.08 }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct BrushPreset {
@@ -164,6 +189,8 @@ pub struct BrushPreset {
     pub size_pressure_range: Option<(f32, f32)>,
     /// Fresco shortcut: pressure 0..1 maps linearly to this fraction of the flow.
     pub flow_pressure_range: Option<(f32, f32)>,
+    /// Set for vector brushes: the nib shape and taper used to sweep the centre line.
+    pub vector: Option<VectorStyle>,
 }
 
 impl Default for BrushPreset {
@@ -189,6 +216,7 @@ impl Default for BrushPreset {
             defaults: StrokeDefaults::default(),
             size_pressure_range: None,
             flow_pressure_range: None,
+            vector: None,
         }
     }
 }

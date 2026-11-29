@@ -137,7 +137,7 @@ impl Document {
                 l.parent = Some(gid);
             }
         }
-        moved.push(Layer { id: gid, kind: LayerKind::Group, props: LayerProps::named(format!("Group {n}")), pixels: None, mask: None, parent });
+        moved.push(Layer { id: gid, kind: LayerKind::Group, props: LayerProps::named(format!("Group {n}")), pixels: None, mask: None, parent, vector: None });
         let at = self.slot_index(parent, slot);
         self.insert_run(at, moved);
         self.active = gid;
@@ -218,6 +218,7 @@ impl Document {
                     pixels: None,
                     mask: None,
                     parent: None,
+                    vector: None,
                 }),
             };
             if let Some(mut l) = layer {

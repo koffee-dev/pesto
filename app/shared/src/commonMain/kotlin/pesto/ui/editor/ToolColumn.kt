@@ -52,7 +52,7 @@ fun Hsva.toColor(): Color {
 
 /** Popover a tool's sub-menu opens (tap on the selected tool, or long-press). */
 private fun FrescoTool.submenu(): Popover? = when (this) {
-    FrescoTool.PixelBrush, FrescoTool.Eraser -> Popover.Brushes
+    FrescoTool.PixelBrush, FrescoTool.Eraser, FrescoTool.VectorBrush -> Popover.Brushes
     else -> null
 }
 

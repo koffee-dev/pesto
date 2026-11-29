@@ -7,7 +7,7 @@ package pesto.state
 enum class FrescoTool(val label: String, val hasSubmenu: Boolean, val built: Boolean) {
     PixelBrush("Pixel brushes", hasSubmenu = true, built = true),
     LiveBrush("Live brushes", hasSubmenu = true, built = false),
-    VectorBrush("Vector brushes", hasSubmenu = true, built = false),
+    VectorBrush("Vector brushes", hasSubmenu = true, built = true),
     Eraser("Eraser", hasSubmenu = true, built = true),
     Smudge("Smudge", hasSubmenu = true, built = false),
     MoveTransform("Move and transform", hasSubmenu = true, built = false),

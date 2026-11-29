@@ -62,20 +62,21 @@ fun EditorScreen(
             if (ui.brushSettingsOpen && (state.frescoTool == pesto.state.FrescoTool.PixelBrush || state.frescoTool == pesto.state.FrescoTool.Eraser)) {
                 pesto.ui.panels.BrushSettingsPanel(state, ui.positions)
             }
+            if (state.motionEnabled) MotionBar(state, ui, Modifier.align(Alignment.BottomCenter).padding(bottom = 16.dp))
         }
         if (!full) {
             TopBar(state, ui, documentName, onHome, onSettings)
             ToolColumn(state, ui, Modifier.padding(top = top))
             Row(Modifier.align(Alignment.TopEnd).padding(top = top).fillMaxHeight()) {
-                // The expanded Layers panel replaces the floating thumbnails.
-                if (ui.thumbnailsVisible && side != SidePanel.Layers) {
+                // The floating layer strip is Fresco's whole layers UI; the Layers taskbar button
+                // toggles it.
+                if (ui.thumbnailsVisible) {
                     // Top edge sits 30 dp below the top of the taskbar's middle group, as captured.
                     val groupTop = (height - top - TaskbarMiddleGroupHeight) / 2
                     LayerThumbnails(state, ui, preferredTop = groupTop + 30.dp, areaHeight = height - top, modifier = Modifier.padding(end = 18.dp))
                 }
                 when (side) {
                     SidePanel.LayerProperties -> LayerPropertiesPanel(state)
-                    SidePanel.Layers -> pesto.ui.panels.LayersPanel(state, ui)
                     else -> {}
                 }
                 Taskbar(state, ui)

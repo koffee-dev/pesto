@@ -147,6 +147,8 @@ pub struct Layer {
     pub mask: Option<TileGrid>,
     /// Group this layer is in (`None` = top level).
     pub parent: Option<LayerId>,
+    /// Vector layers: the strokes, in drawing order. `pixels` is their raster cache.
+    pub vector: Option<Vec<super::vector::VectorStroke>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Error)]
@@ -174,6 +176,41 @@ pub enum PaintBlock {
     NotPixel,
 }
 
+/// Motion playback modes (Fresco's Playback dropdown).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Playback {
+    #[default]
+    Loop,
+    Once,
+    Bounce,
+}
+
+/// Basic Motion: the document's frames are top-level layer groups ("frame groups"), and only the
+/// current frame (plus onion skins while drawing) is composited. `frames` is the timeline order.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Motion {
+    pub frames: Vec<LayerId>,
+    pub current: usize,
+    /// The Motion bar is open (frames still exist while it is closed).
+    pub enabled: bool,
+    pub fps: u32,
+    pub playback: Playback,
+    pub onion_skin: bool,
+    /// Frames shown before and after the current one.
+    pub onion_frames: u32,
+    /// 0..1 opacity of onion-skinned frames.
+    pub onion_opacity: f32,
+    /// The document timeline view is expanded.
+    pub timeline: bool,
+}
+
+impl Default for Motion {
+    fn default() -> Self {
+        Self { frames: Vec::new(), current: 0, enabled: false, fps: 12, playback: Playback::Loop, onion_skin: false, onion_frames: 3, onion_opacity: 0.4, timeline: false }
+    }
+}
+
 pub struct Document {
     pub size: UVec2,
     pub dpi: f32,
@@ -184,6 +221,8 @@ pub struct Document {
     pub active: LayerId,
     /// Whether strokes paint the active layer's pixels or its mask (not saved).
     pub edit_target: EditTarget,
+    /// Motion frames, once the document has been switched to animation (not created otherwise).
+    pub motion: Option<Motion>,
     next_id: u64,
     next_name: u32,
 }
@@ -191,7 +230,7 @@ pub struct Document {
 impl Document {
     pub fn new(size: UVec2, dpi: f32) -> Self {
         let size = size.clamp(UVec2::ONE, UVec2::splat(MAX_CANVAS_SIDE));
-        let mut d = Self { size, dpi, background: [1.0; 4], layers: Vec::new(), active: LayerId(0), edit_target: EditTarget::Pixels, next_id: 1, next_name: 1 };
+        let mut d = Self { size, dpi, background: [1.0; 4], layers: Vec::new(), active: LayerId(0), edit_target: EditTarget::Pixels, motion: None, next_id: 1, next_name: 1 };
         let first = d.new_pixel_layer();
         d.active = first.id;
         d.layers.push(first);
@@ -199,9 +238,11 @@ impl Document {
     }
 
     /// Restores a document from saved parts (file loading).
-    pub fn from_parts(size: UVec2, dpi: f32, background: [f32; 4], layers: Vec<Layer>, active: LayerId, next_name: u32) -> Self {
+    pub fn from_parts(size: UVec2, dpi: f32, background: [f32; 4], layers: Vec<Layer>, active: LayerId, next_name: u32, motion: Option<Motion>) -> Self {
         let next_id = layers.iter().map(|l| l.id.0).max().unwrap_or(0) + 1;
-        Self { size, dpi, background, layers, active, edit_target: EditTarget::Pixels, next_id, next_name }
+        let mut d = Self { size, dpi, background, layers, active, edit_target: EditTarget::Pixels, motion, next_id, next_name };
+        d.sanitize_motion();
+        d
     }
 
     pub fn next_name(&self) -> u32 {
@@ -220,7 +261,23 @@ impl Document {
         self.next_id += 1;
         let props = LayerProps::named(format!("Layer {}", self.next_name));
         self.next_name += 1;
-        Layer { id, kind: LayerKind::Pixel, props, pixels: Some(TileGrid::new(LAYER_FORMAT, self.size)), mask: None, parent: None }
+        Layer { id, kind: LayerKind::Pixel, props, pixels: Some(TileGrid::new(LAYER_FORMAT, self.size)), mask: None, parent: None, vector: None }
+    }
+
+    fn new_vector_layer(&mut self) -> Layer {
+        let id = LayerId(self.next_id);
+        self.next_id += 1;
+        let props = LayerProps::named(format!("Vector {}", self.next_name));
+        self.next_name += 1;
+        Layer {
+            id,
+            kind: LayerKind::Vector,
+            props,
+            pixels: Some(TileGrid::new(LAYER_FORMAT, self.size)),
+            mask: None,
+            parent: None,
+            vector: Some(Vec::new()),
+        }
     }
 
     /// The tile grid an id addresses: a layer's pixels, or its mask for [`LayerId::mask`] ids.
@@ -235,13 +292,75 @@ impl Document {
     }
 
     /// Every layer as the compositor sees it, bottom to top (groups have no tiles of their own).
+    /// With Motion, only the current frame is included (onion skins use
+    /// [`Document::onion_views`]).
     pub fn layer_views(&self) -> Vec<crate::gpu::composite::LayerView<'_>> {
+        match self.motion.as_ref().and_then(|m| m.frames.get(m.current).copied()) {
+            Some(frame) => self.frame_views(&[(frame, 1.0)]),
+            None => self.all_views(),
+        }
+    }
+
+    /// The current frame plus up to `before` / `after` neighbouring frames at `opacity`, for the
+    /// onion-skin render. Onion frames are forced visible (they are animation guides).
+    pub fn onion_views(&self, before: u32, after: u32, opacity: f32) -> Vec<crate::gpu::composite::LayerView<'_>> {
+        let Some(m) = &self.motion else { return self.all_views() };
+        let current = m.current.min(m.frames.len().saturating_sub(1));
+        let mut frames: Vec<(LayerId, f32)> = Vec::new();
+        for i in (current.saturating_sub(before as usize)..current).rev() {
+            frames.push((m.frames[i], opacity));
+        }
+        // Onion frames render below the current frame; the current one last.
+        frames.push((m.frames[current], 1.0));
+        for i in current + 1..(current + 1 + after as usize).min(m.frames.len()) {
+            frames.push((m.frames[i], opacity));
+        }
+        self.frame_views(&frames)
+    }
+
+    /// Composites `frames` (group id, opacity multiplier) as one isolated stack. Parent indices are
+    /// remapped to the returned slice; each frame group is a group item.
+    pub fn frame_views(&self, frames: &[(LayerId, f32)]) -> Vec<crate::gpu::composite::LayerView<'_>> {
+        static EMPTY: std::sync::OnceLock<TileGrid> = std::sync::OnceLock::new();
+        let empty = EMPTY.get_or_init(|| TileGrid::new(LAYER_FORMAT, UVec2::ONE));
+        let mut out = Vec::new();
+        for (frame, scale) in frames {
+            let Some(range) = self.subtree_range(*frame) else { continue };
+            let start = out.len();
+            let mut index = std::collections::HashMap::new();
+            for (k, id) in self.layers[range.clone()].iter().enumerate() {
+                index.insert(id.id, start + k);
+            }
+            for l in &self.layers[range] {
+                let group = l.kind == LayerKind::Group;
+                let parent = l.parent.and_then(|p| index.get(&p).copied());
+                let visible = if l.id == *frame { true } else { l.props.visible };
+                let opacity = if l.id == *frame { l.props.opacity * scale } else { l.props.opacity };
+                out.push(crate::gpu::composite::LayerView {
+                    id: l.id,
+                    tiles: l.pixels.as_ref().unwrap_or(empty),
+                    visible,
+                    opacity,
+                    blend: l.props.blend,
+                    mask: if l.props.mask_enabled { l.mask.as_ref() } else { None },
+                    clipped: l.props.clipped,
+                    group,
+                    parent,
+                });
+            }
+        }
+        out
+    }
+
+    /// Every layer (all frames), as the compositor sees it.
+    pub fn all_views(&self) -> Vec<crate::gpu::composite::LayerView<'_>> {
         static EMPTY: std::sync::OnceLock<TileGrid> = std::sync::OnceLock::new();
         let empty = EMPTY.get_or_init(|| TileGrid::new(LAYER_FORMAT, UVec2::ONE));
         self.layers
             .iter()
             .filter(|l| l.pixels.is_some() || l.kind == LayerKind::Group)
             .map(|l| crate::gpu::composite::LayerView {
+                id: l.id,
                 tiles: l.pixels.as_ref().unwrap_or(empty),
                 visible: l.props.visible,
                 opacity: l.props.opacity,
@@ -274,14 +393,142 @@ impl Document {
         self.index_of(self.active).unwrap_or(0)
     }
 
+    /// The nearest group (including `id` itself) that is a Motion frame group.
+    pub fn frame_group_of(&self, id: LayerId) -> Option<LayerId> {
+        let m = self.motion.as_ref()?;
+        let mut cur = Some(id);
+        while let Some(c) = cur {
+            if m.frames.contains(&c) {
+                return Some(c);
+            }
+            cur = self.layer(c).and_then(|l| l.parent);
+        }
+        None
+    }
+
+    /// The current frame's group id.
+    pub fn current_frame(&self) -> Option<LayerId> {
+        let m = self.motion.as_ref()?;
+        m.frames.get(m.current).copied()
+    }
+
+    /// Whether `id` is the current frame group or inside it.
+    pub fn in_current_frame(&self, id: LayerId) -> bool {
+        match self.current_frame() {
+            Some(f) => self.frame_group_of(id) == Some(f),
+            None => true,
+        }
+    }
+
+    /// Drops frame ids that no longer exist (loading old or damaged documents).
+    pub fn sanitize_motion(&mut self) {
+        let Some(mut m) = self.motion.take() else { return };
+        m.frames.retain(|id| self.layer(*id).is_some_and(|l| l.kind == LayerKind::Group));
+        if m.frames.is_empty() {
+            return;
+        }
+        m.current = m.current.min(m.frames.len() - 1);
+        self.motion = Some(m);
+        self.focus_current_frame();
+    }
+
+    /// Makes the active layer one inside the current frame (creating an empty one if the frame has
+    /// none) and clears the mask edit target.
+    pub fn focus_current_frame(&mut self) {
+        let Some(frame) = self.current_frame() else { return };
+        if !self.in_current_frame(self.active) {
+            self.edit_target = EditTarget::Pixels;
+        }
+        let empty = self.subtree_range(frame).map_or(true, |r| r.len() <= 1);
+        if empty {
+            let idx = self.index_of(frame).unwrap_or(self.layers.len());
+            let mut layer = self.new_pixel_layer();
+            layer.parent = Some(frame);
+            let id = layer.id;
+            self.layers.insert(idx, layer);
+            self.active = id;
+            return;
+        }
+        if !self.in_current_frame(self.active) {
+            let range = self.subtree_range(frame).expect("exists");
+            self.active = self.layers[range].iter().rev().find(|l| l.kind != LayerKind::Group).map_or(frame, |l| l.id);
+        }
+    }
+
+    /// Adds a new empty frame after frame `after` (a group with one empty pixel layer) and makes it
+    /// current. Returns the new frame's group id.
+    pub fn add_frame(&mut self, after: usize) -> Result<LayerId, DocError> {
+        let (anchor, frame_count) = {
+            let Some(m) = &self.motion else { return Err(DocError::NotFound) };
+            if m.frames.is_empty() {
+                return Err(DocError::NotFound);
+            }
+            (m.frames[after.min(m.frames.len() - 1)], m.frames.len())
+        };
+        if self.layers.len() as u32 >= Self::max_layers(self.size) {
+            return Err(DocError::LayerLimit(Self::max_layers(self.size)));
+        }
+        let at = self.subtree_range(anchor).map_or(0, |r| r.end);
+        let gid = LayerId(self.alloc_id());
+        let mut child = self.new_pixel_layer();
+        child.parent = Some(gid);
+        let group = Layer {
+            id: gid,
+            kind: LayerKind::Group,
+            props: LayerProps::named(format!("Frame {}", frame_count + 1)),
+            pixels: None,
+            mask: None,
+            parent: None,
+            vector: None,
+        };
+        let child_id = child.id;
+        self.layers.splice(at..at, vec![child, group]);
+        let Some(m) = &mut self.motion else { return Err(DocError::NotFound) };
+        m.frames.insert(after + 1, gid);
+        m.current = after + 1;
+        self.active = child_id;
+        self.edit_target = EditTarget::Pixels;
+        Ok(gid)
+    }
+
+    /// Removes `id` and its contents from the layer list, returning where they were and the layers.
+    pub fn detach_subtree(&mut self, id: LayerId) -> Result<(usize, Vec<Layer>), DocError> {
+        let r = self.subtree_range(id).ok_or(DocError::NotFound)?;
+        Ok((r.start, self.layers.drain(r).collect()))
+    }
+
+    /// Re-inserts layers removed by [`Self::detach_subtree`].
+    pub fn attach_subtree(&mut self, at: usize, run: Vec<Layer>) {
+        let at = at.min(self.layers.len());
+        self.layers.splice(at..at, run);
+    }
+
+    /// Makes frame `index` current (returns its group id) and focuses a layer in it.
+    pub fn select_frame(&mut self, index: usize) -> Result<LayerId, DocError> {
+        let Some(m) = &mut self.motion else { return Err(DocError::NotFound) };
+        let Some(frame) = m.frames.get(index).copied() else { return Err(DocError::NotFound) };
+        m.current = index;
+        self.active = frame;
+        self.focus_current_frame();
+        Ok(frame)
+    }
+
     /// Adds a new pixel layer directly above `above` and returns its id (does not change `active`).
     pub fn add_layer(&mut self, above: LayerId) -> Result<LayerId, DocError> {
+        self.add_layer_kind(above, LayerKind::Pixel)
+    }
+
+    /// Adds a new empty layer of `kind` (Pixel or Vector) directly above `above`, in the same group.
+    pub fn add_layer_kind(&mut self, above: LayerId, kind: LayerKind) -> Result<LayerId, DocError> {
         let limit = Self::max_layers(self.size);
         if self.layers.len() as u32 >= limit {
             return Err(DocError::LayerLimit(limit));
         }
         let idx = self.index_of(above).ok_or(DocError::NotFound)?;
-        let mut layer = self.new_pixel_layer();
+        let mut layer = match kind {
+            LayerKind::Vector => self.new_vector_layer(),
+            _ => self.new_pixel_layer(),
+        };
         // Same group as the layer it goes above.
         layer.parent = self.layers[idx].parent;
         let id = layer.id;
@@ -343,6 +590,22 @@ impl Document {
         }
     }
 
+    /// Checks a layer can be drawn on and returns its kind (pixel strokes and vector strokes both
+    /// start here; groups cannot be drawn on).
+    pub fn can_draw(&self, id: LayerId) -> Result<LayerKind, PaintBlock> {
+        let l = self.layer(id).ok_or(PaintBlock::NotPixel)?;
+        if l.kind == LayerKind::Group {
+            return Err(PaintBlock::NotPixel);
+        }
+        if !l.props.visible {
+            return Err(PaintBlock::Hidden);
+        }
+        if l.props.locked {
+            return Err(PaintBlock::Locked);
+        }
+        Ok(l.kind)
+    }
+
     /// Everything except pixels: what `document.json` and journal entries record.
     pub fn structure(&self) -> DocStructure {
         DocStructure {
@@ -351,7 +614,8 @@ impl Document {
             background: self.background,
             active: self.active,
             next_name: self.next_name,
-            layers: self.layers.iter().map(|l| LayerMeta { id: l.id, kind: l.kind, props: l.props.clone(), has_mask: l.mask.is_some(), parent: l.parent }).collect(),
+            motion: self.motion.clone(),
+            layers: self.layers.iter().map(|l| LayerMeta { id: l.id, kind: l.kind, props: l.props.clone(), has_mask: l.mask.is_some(), parent: l.parent, has_vector: l.vector.is_some() }).collect(),
         }
     }
 
@@ -369,15 +633,19 @@ impl Document {
                     if meta.has_mask != l.mask.is_some() {
                         l.mask = meta.has_mask.then(|| TileGrid::new(LAYER_FORMAT, self.size));
                     }
+                    if meta.has_vector != l.vector.is_some() {
+                        l.vector = meta.has_vector.then(Vec::new);
+                    }
                     l
                 }
                 None => Layer {
                     id: meta.id,
                     kind: meta.kind,
                     props: meta.props.clone(),
-                    pixels: (meta.kind == LayerKind::Pixel).then(|| TileGrid::new(LAYER_FORMAT, self.size)),
+                    pixels: (meta.kind == LayerKind::Pixel || meta.kind == LayerKind::Vector).then(|| TileGrid::new(LAYER_FORMAT, self.size)),
                     mask: meta.has_mask.then(|| TileGrid::new(LAYER_FORMAT, self.size)),
                     parent: meta.parent,
+                    vector: meta.has_vector.then(Vec::new),
                 },
             };
             self.next_id = self.next_id.max(meta.id.0 + 1);
@@ -387,6 +655,10 @@ impl Document {
         self.background = s.background;
         self.active = s.active;
         self.next_name = s.next_name;
+        self.motion = s.motion.clone();
+        if self.motion.is_some() {
+            self.sanitize_motion();
+        }
     }
 }
 
@@ -399,6 +671,9 @@ pub struct LayerMeta {
     pub has_mask: bool,
     #[serde(default)]
     pub parent: Option<LayerId>,
+    /// Vector layers: strokes are stored separately (file entry / journal blob).
+    #[serde(default)]
+    pub has_vector: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -408,6 +683,9 @@ pub struct DocStructure {
     pub background: [f32; 4],
     pub active: LayerId,
     pub next_name: u32,
+    /// Motion frames, when the document has been switched to animation.
+    #[serde(default)]
+    pub motion: Option<Motion>,
     /// Bottom to top.
     pub layers: Vec<LayerMeta>,
 }

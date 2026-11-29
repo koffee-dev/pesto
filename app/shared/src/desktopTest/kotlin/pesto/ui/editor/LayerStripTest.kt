@@ -21,11 +21,11 @@ class LayerStripTest {
     private val state = EditorState(engine, haptics = {})
     private val ui = UiState()
 
-    private fun layer(id: Long, name: String, parent: Long? = null, kind: String = "Pixel") =
-        LayerInfo(id, kind, name, true, false, false, 1f, "Normal", parent = parent)
+    private fun layer(id: Long, name: String, parent: Long? = null, kind: String = "Pixel", hasMask: Boolean = false) =
+        LayerInfo(id, kind, name, true, false, false, 1f, "Normal", parent = parent, hasMask = hasMask)
 
     private fun editor(layers: List<LayerInfo>, active: Long, h: Int = 1080, block: DesktopComposeUiTest.() -> Unit) = runDesktopComposeUiTest(1920, h) {
-        state.onEvent(EngineEvent.LayersChanged(layers, active))
+        state.onEvent(EngineEvent.LayersChanged(layers.mapIndexed { i, l -> l.copy(index = i) }, active))
         state.onEvent(EngineEvent.DocumentOpened(1600, 1200, 132f, "/d.pesto"))
         setContent { FrescoTheme { EditorScreen(state, ui, "Doc", {}, {}) { m -> Box(m.testTag("canvas")) } } }
         block()
@@ -100,5 +100,61 @@ class LayerStripTest {
         val b = onNodeWithTag("thumb-canvas-1", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
         assertEquals(62f, b.width, 1f)
         assertEquals(46.5f, b.height, 1f)
+    }
+
+    @Test fun layersButtonTogglesTheStrip() = editor(flat, active = 3) {
+        onNodeWithTag("layer-strip").assertExists()
+        onNodeWithContentDescription("Layers").performClick()
+        onNodeWithTag("layer-strip").assertDoesNotExist()
+        onNodeWithContentDescription("Layers").performClick()
+        onNodeWithTag("layer-strip").assertExists()
+    }
+
+    @Test fun layersButtonIsSelectedWhileTheStripIsShown() = editor(flat, active = 3) {
+        onNodeWithContentDescription("Layers").assertIsSelected()
+        onNodeWithContentDescription("Layers").performClick()
+        onNodeWithContentDescription("Layers").assertIsNotSelected()
+    }
+
+    @Test fun selectMultipleChecksThumbnailsAndGroupsThem() = editor(flat, active = 3) {
+        onNodeWithContentDescription("More").performClick()
+        onNodeWithText("Select multiple").performClick()
+        onNodeWithTag("layer-multi-bar").assertExists()
+        onNodeWithTag("layer-check-1", useUnmergedTree = true).assertExists()
+        onNodeWithContentDescription("Layer Layer 1").performClick()
+        onNodeWithContentDescription("Layer Layer 2").performClick()
+        onNodeWithContentDescription("Group selected layers").performClick()
+        assertEquals("""{"Layer":{"Group":{"ids":[1,2]}}}""", engine.commands.last())
+        onNodeWithTag("layer-multi-bar").assertDoesNotExist()
+    }
+
+    @Test fun selectMultipleDeleteAndDone() = editor(flat, active = 3) {
+        onNodeWithContentDescription("More").performClick()
+        onNodeWithText("Select multiple").performClick()
+        onNodeWithContentDescription("Layer Layer 2").performClick()
+        onNodeWithContentDescription("Delete selected layers").performClick()
+        assertEquals("""{"Layer":{"DeleteMany":{"ids":[2]}}}""", engine.commands.last())
+        onNodeWithContentDescription("More").performClick()
+        onNodeWithText("Select multiple").performClick()
+        onNodeWithContentDescription("Done selecting").performClick()
+        onNodeWithTag("layer-multi-bar").assertDoesNotExist()
+    }
+
+    @Test fun groupCanBeDeletedWhenAnotherLayerRemains() = editor(grouped, active = 3) {
+        onNodeWithContentDescription("More").performClick()
+        onNodeWithText("Delete layer").assertIsEnabled().performClick()
+        assertEquals("""{"Layer":{"Delete":{"id":3}}}""", engine.commands.last())
+    }
+
+    @Test fun groupThatHoldsEveryLayerCannotBeDeleted() = editor(grouped.dropLast(1), active = 3) {
+        onNodeWithContentDescription("More").performClick()
+        onNodeWithText("Delete layer").assertIsNotEnabled()
+    }
+
+    @Test fun maskBadgeSwitchesToPaintingTheMask() = editor(
+        listOf(layer(1, "A", hasMask = true), layer(2, "B")), active = 2,
+    ) {
+        onNodeWithContentDescription("Mask A").performClick()
+        assertEquals("""{"Layer":{"SetEditTarget":"Mask"}}""", engine.commands.last())
     }
 }

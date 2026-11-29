@@ -28,9 +28,25 @@ data class LayerInfo(
     val clipped: Boolean = false,
     val maskEnabled: Boolean = true,
     val collapsed: Boolean = false,
+    /** Index in the engine's full layer list (Motion filters the visible list). */
+    val index: Int = 0,
 ) {
     val isGroup: Boolean get() = kind == "Group"
 }
+
+/** Motion (frames / playback / onion skin) state for the frame strip and settings popover. */
+data class MotionInfo(
+    val enabled: Boolean,
+    val frames: List<Long>,
+    val current: Int,
+    val playing: Boolean,
+    val fps: Int,
+    val playback: String,
+    val onionSkin: Boolean,
+    val onionFrames: Int,
+    val onionOpacity: Float,
+    val timeline: Boolean,
+)
 
 /** A brush from the engine's library, with its default slider values. */
 data class BrushInfo(
@@ -41,6 +57,8 @@ data class BrushInfo(
     val defaultFlow: Float,
     val defaultOpacity: Float,
     val defaultSmoothing: Float,
+    /** True for vector brushes (the Vector brushes tool lists only these). */
+    val vector: Boolean = false,
 )
 
 sealed interface EngineEvent {
@@ -65,6 +83,7 @@ sealed interface EngineEvent {
     data class ColorPicked(val rgba: List<Float>) : EngineEvent
     data class FrameStats(val inputToPresentMs: Float, val frameMs: Float) : EngineEvent
     data class Error(val message: String) : EngineEvent
+    data class Motion(val info: MotionInfo) : EngineEvent
 }
 
 /** Parses the engine's event JSON (serde's externally tagged enum encoding). */
@@ -93,6 +112,7 @@ object EngineEvents {
             clipped = props["clipped"]?.jsonPrimitive?.boolean ?: false,
             maskEnabled = props["mask_enabled"]?.jsonPrimitive?.boolean ?: true,
             collapsed = props["collapsed"]?.jsonPrimitive?.boolean ?: false,
+            index = o["index"]?.jsonPrimitive?.int ?: 0,
         )
     }
 
@@ -130,6 +150,7 @@ object EngineEvents {
                     o.getValue("category").jsonPrimitive.content,
                     d.getValue("size_px").jsonPrimitive.float, d.getValue("flow").jsonPrimitive.float,
                     d.getValue("opacity").jsonPrimitive.float, d.getValue("smoothing").jsonPrimitive.float,
+                    vector = o["vector"]?.jsonPrimitive?.boolean ?: false,
                 )
             })
             "BrushPreset" -> EngineEvent.BrushPreset(body.jsonObject)
@@ -146,6 +167,20 @@ object EngineEvents {
                 body.jsonObject.getValue("frame_ms").jsonPrimitive.float,
             )
             "ColorPicked" -> EngineEvent.ColorPicked(body.jsonArray.map { it.jsonPrimitive.float })
+            "Motion" -> EngineEvent.Motion(
+                MotionInfo(
+                    enabled = body.jsonObject.getValue("enabled").jsonPrimitive.boolean,
+                    frames = body.jsonObject.getValue("frames").jsonArray.map { it.jsonPrimitive.long },
+                    current = body.jsonObject.getValue("current").jsonPrimitive.int,
+                    playing = body.jsonObject.getValue("playing").jsonPrimitive.boolean,
+                    fps = body.jsonObject.getValue("fps").jsonPrimitive.int,
+                    playback = body.str("playback"),
+                    onionSkin = body.jsonObject.getValue("onion_skin").jsonPrimitive.boolean,
+                    onionFrames = body.jsonObject.getValue("onion_frames").jsonPrimitive.int,
+                    onionOpacity = body.jsonObject.getValue("onion_opacity").jsonPrimitive.float,
+                    timeline = body.jsonObject.getValue("timeline").jsonPrimitive.boolean,
+                ),
+            )
             "Error" -> EngineEvent.Error((body as JsonPrimitive).content)
             else -> null
         }

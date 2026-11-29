@@ -36,13 +36,18 @@ fun Taskbar(state: EditorState, ui: UiState, modifier: Modifier = Modifier) {
         Box(Modifier.width(1.dp).fillMaxHeight().background(Color(0xFF2B2B2B)))
         Box(Modifier.weight(1f).fillMaxHeight().background(Fresco.colors.chrome)) {
             Column(Modifier.align(Alignment.TopCenter).padding(top = 12.dp), verticalArrangement = Arrangement.spacedBy(Gap)) {
-                IconButton(FrescoIcons.Layers, "Layers", { ui.toggleSide(SidePanel.Layers) }, selected = ui.sidePanel == SidePanel.Layers)
+                // Fresco's Layers button shows/hides the floating layer strip (the only layers UI
+                // in Fresco 5.7 Windows); its selected state follows the strip, as captured.
+                IconButton(FrescoIcons.Layers, "Layers", { ui.thumbnailsVisible = !ui.thumbnailsVisible },
+                    selected = ui.thumbnailsVisible)
                 IconButton(FrescoIcons.LayerProperties, "Layer properties", { ui.toggleSide(SidePanel.LayerProperties) },
                     selected = ui.sidePanel == SidePanel.LayerProperties)
                 IconButton(FrescoIcons.Precision, "Precision", { ui.notBuilt("Precision") })
             }
             Column(Modifier.align(Alignment.Center), verticalArrangement = Arrangement.spacedBy(Gap)) {
-                IconButton(FrescoIcons.AddLayer, "Add layer", state::addLayer, hasSubmenu = true)
+                IconButton(FrescoIcons.AddLayer, "Add layer", state::addLayer, hasSubmenu = true,
+                    onLongPress = { ui.toggle(Popover.AddLayer, anchors["add"] ?: Rect.Zero) },
+                    modifier = Modifier.anchor("add"))
                 IconButton(if (active?.visible == false) FrescoIcons.EyeOff else FrescoIcons.Eye, "Visibility",
                     { active?.let { state.toggleVisible(it.id) } })
                 IconButton(FrescoIcons.Mask, "Mask", { ui.notBuilt("Layer masks") })
@@ -51,7 +56,7 @@ fun Taskbar(state: EditorState, ui: UiState, modifier: Modifier = Modifier) {
                     Modifier.anchor("more"))
             }
             Column(Modifier.align(Alignment.BottomCenter).padding(bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(Gap)) {
-                IconButton(FrescoIcons.Motion, "Motion", { ui.notBuilt("Motion") })
+                IconButton(FrescoIcons.Motion, "Motion", { state.toggleMotion() }, selected = state.motionEnabled)
                 IconButton(FrescoIcons.Ruler, "Drawing aids", { ui.notBuilt("Drawing aids") }, hasSubmenu = true)
             }
         }

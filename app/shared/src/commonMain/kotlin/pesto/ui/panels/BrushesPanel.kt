@@ -20,6 +20,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import pesto.engine.BrushInfo
 import pesto.state.EditorState
+import pesto.state.FrescoTool
 import pesto.state.Tool
 import pesto.ui.decodeImage
 import pesto.ui.icons.FrescoIcons
@@ -48,12 +49,19 @@ private sealed interface Section {
 @Composable
 fun BrushesPanel(state: EditorState, onSelected: () -> Unit, onAddBrushes: () -> Unit, modifier: Modifier = Modifier) {
     val c = Fresco.colors
-    // The eraser tool lists eraser brushes; the brush tool lists the rest.
+    // The eraser lists eraser brushes, the vector brush lists vector brushes, the pixel brush the rest.
+    val vectorTool = state.frescoTool == FrescoTool.VectorBrush
     val erasing = state.tool == Tool.Eraser
-    val pool = state.brushes.filter { (it.category == ERASERS) == erasing }
+    val pool = state.brushes.filter { b ->
+        when {
+            erasing -> b.category == ERASERS
+            vectorTool -> b.vector
+            else -> !b.vector && b.category != ERASERS
+        }
+    }
     val allCategories = pool.map { it.category }.distinct()
     val categories = allCategories.filter { it !in state.hiddenCategories }
-    val current = state.brushes.firstOrNull { it.id == state.activeBrushId }
+    val current = pool.firstOrNull { it.id == state.activeBrushId } ?: state.activeBrush
     var section by remember { mutableStateOf<Section>(Section.Category(current?.category?.takeIf { it in categories } ?: categories.firstOrNull().orEmpty())) }
     var managing by remember { mutableStateOf(false) }
 
@@ -88,7 +96,7 @@ fun BrushesPanel(state: EditorState, onSelected: () -> Unit, onAddBrushes: () ->
                 Spacer(Modifier.height(8.dp))
                 SectionRow(FrescoIcons.Recent, "Recent", state.recentBrushes.count { id -> pool.any { it.id == id } }, section == Section.Recent) { section = Section.Recent }
                 SectionRow(FrescoIcons.Star, "Favorites", pool.count { it.id in state.favoriteBrushes }, section == Section.Favorites) { section = Section.Favorites }
-                FrescoText(if (erasing) "ERASERS" else "PIXEL BRUSHES", Modifier.padding(start = 16.dp, top = 14.dp, bottom = 6.dp), style = Fresco.type.secondary)
+                FrescoText(if (erasing) "ERASERS" else if (vectorTool) "VECTOR BRUSHES" else "PIXEL BRUSHES", Modifier.padding(start = 16.dp, top = 14.dp, bottom = 6.dp), style = Fresco.type.secondary)
                 for (cat in categories) {
                     SectionRow(null, cat, pool.count { it.category == cat }, section == Section.Category(cat)) { section = Section.Category(cat) }
                 }
@@ -132,7 +140,13 @@ private fun CurrentBrushCard(state: EditorState, brush: BrushInfo, modifier: Mod
         modifier.testTag("current-brush").fillMaxWidth().height(64.dp).border(1.dp, c.accent, CardShape).padding(start = 12.dp, end = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        FrescoIcon(if (state.tool == Tool.Eraser) FrescoIcons.Eraser else FrescoIcons.PixelBrush, null, tint = c.accent)
+        FrescoIcon(
+            when {
+                state.tool == Tool.Eraser -> FrescoIcons.Eraser
+                brush.vector || state.frescoTool == FrescoTool.VectorBrush -> FrescoIcons.VectorBrush
+                else -> FrescoIcons.PixelBrush
+            }, null, tint = c.accent,
+        )
         Spacer(Modifier.width(10.dp))
         FrescoText(brush.name, Modifier.width(140.dp), color = c.accent)
         Preview(state.brushPreviews[brush.id], Modifier.weight(1f).height(40.dp))

@@ -1,6 +1,6 @@
 //! Brush library: presets plus the tip and grain images they reference.
 
-use super::model::{BrushPreset, TipShape};
+use super::model::{BrushPreset, StrokeDefaults, TipShape};
 use crate::stroke_render::{GrayImage, ATLAS_SIZE};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -26,9 +26,36 @@ pub fn builtin_round() -> BrushPreset {
     }
 }
 
+/// Fresco's built-in vector brushes, rounded out to the handful the 5.7 install lists. They are
+/// stored as presets like pixel brushes, with a [`VectorStyle`](super::model::VectorStyle) that says
+/// how the centre line is swept; a stroke on a vector layer renders through the dab pipeline from
+/// that data, so it can be re-rendered at any resolution.
+pub fn vector_brushes() -> Vec<BrushPreset> {
+    let preset = |id: &str, name: &str, size: f32, style: super::model::VectorStyle| BrushPreset {
+        id: id.into(),
+        name: name.into(),
+        category: "Vector".into(),
+        tip: TipShape::Round { hardness: 1.0 },
+        spacing: 0.04,
+        defaults: StrokeDefaults { size_px: size, flow: 1.0, opacity: 1.0, smoothing: 40.0 },
+        vector: Some(style),
+        ..Default::default()
+    };
+    let style = super::model::VectorStyle::default;
+    vec![
+        preset("pesto.vector.round", "Round", 10.0, style()),
+        preset("pesto.vector.taper", "Taper", 12.0, super::model::VectorStyle { begin_taper: 0.22, end_taper: 0.3, ..style() }),
+        preset("pesto.vector.gpen", "G-pen", 8.0, super::model::VectorStyle { begin_taper: 0.08, end_taper: 0.18, min_width: 0.04, ..style() }),
+        preset("pesto.vector.flat", "Flat", 14.0, super::model::VectorStyle { roundness: 0.18, angle_deg: 0.0, ..style() }),
+        preset("pesto.vector.chisel", "Chisel", 16.0, super::model::VectorStyle { roundness: 0.12, angle_deg: 45.0, ..style() }),
+    ]
+}
+
 impl Library {
     pub fn builtin() -> Self {
-        Self { presets: vec![builtin_round()], tips: Vec::new(), grains: Vec::new() }
+        let mut presets = vec![builtin_round()];
+        presets.extend(vector_brushes());
+        Self { presets, tips: Vec::new(), grains: Vec::new() }
     }
 
     /// Loads every `*.pbrush` archive in `dir` (sorted by file name). Archives that fail to load are

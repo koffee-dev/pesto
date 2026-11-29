@@ -33,6 +33,15 @@ pub enum UndoRecord {
     Background([f32; 4]),
     /// A layer's whole mask to swap back in (`None` = no mask).
     Mask { id: LayerId, mask: Option<TileGrid> },
+    /// A vector layer's stroke list to swap back in; the raster cache is rebuilt from it.
+    Vector { id: LayerId, strokes: Option<Vec<super::vector::VectorStroke>> },
+    /// A layer's kind and stroke data to swap back in (Convert to pixel layer).
+    Convert { id: LayerId, kind: super::document::LayerKind, strokes: Option<Vec<super::vector::VectorStroke>> },
+    /// Motion settings to swap back in.
+    Motion { motion: Option<super::document::Motion> },
+    /// A frame's layers attached (`layers: None`) or detached (`layers: Some`); adding or deleting
+    /// a frame is one step because the whole frame (group and contents) comes and goes together.
+    Frame { id: LayerId, index: usize, layers: Option<Vec<Layer>> },
     /// Several records undone and redone as one step (applied last to first).
     Group(Vec<UndoRecord>),
 }
@@ -44,6 +53,8 @@ pub struct Changed {
     pub tiles: Vec<(LayerId, TileKey)>,
     /// Layer list order or membership changed.
     pub structure: bool,
+    /// Vector layers whose stroke lists changed (their raster cache needs re-rendering).
+    pub vectors: Vec<LayerId>,
 }
 
 /// CPU copies of `keys` in `grid` (one GPU round trip).
@@ -76,6 +87,7 @@ impl UndoRecord {
             UndoRecord::AddLayer { layer: Some(l), .. } | UndoRecord::DeleteLayer { layer: Some(l), .. } => layer_bytes(l),
             UndoRecord::Group(records) => records.iter().map(UndoRecord::bytes).sum(),
             UndoRecord::Mask { mask: Some(m), .. } => m.tile_count() * TILE_BYTES,
+            UndoRecord::Frame { layers: Some(layers), .. } => layers.iter().map(layer_bytes).sum(),
             _ => 0,
         }
     }
@@ -85,7 +97,7 @@ impl UndoRecord {
         match self {
             UndoRecord::Pixels { layer, tiles } => {
                 let keys: Vec<TileKey> = tiles.iter().map(|(k, _)| *k).collect();
-                let changed = Changed { layers: vec![layer], tiles: keys.iter().map(|k| (layer, *k)).collect(), structure: false };
+                let changed = Changed { layers: vec![layer], tiles: keys.iter().map(|k| (layer, *k)).collect(), structure: false, vectors: vec![] };
                 let Some(grid) = doc.grid_mut(layer) else {
                     return (UndoRecord::Pixels { layer, tiles }, Changed::default());
                 };
@@ -95,47 +107,93 @@ impl UndoRecord {
             }
             UndoRecord::AddLayer { id, index, layer: None } => {
                 let removed = doc.delete_layer(id).ok().map(|(_, l)| l);
-                (UndoRecord::AddLayer { id, index, layer: removed }, Changed { layers: vec![id], tiles: vec![], structure: true })
+                (UndoRecord::AddLayer { id, index, layer: removed }, Changed { layers: vec![id], tiles: vec![], structure: true, vectors: vec![] })
             }
             UndoRecord::AddLayer { id, index, layer: Some(l) } => {
                 doc.insert_layer(index, l);
                 doc.active = id;
-                (UndoRecord::AddLayer { id, index, layer: None }, Changed { layers: vec![id], tiles: vec![], structure: true })
+                (UndoRecord::AddLayer { id, index, layer: None }, Changed { layers: vec![id], tiles: vec![], structure: true, vectors: vec![] })
             }
             UndoRecord::DeleteLayer { index, layer: Some(l) } => {
                 let id = l.id;
                 doc.insert_layer(index, l);
                 doc.active = id;
-                (UndoRecord::DeleteLayer { index, layer: None }, Changed { layers: vec![id], tiles: vec![], structure: true })
+                (UndoRecord::DeleteLayer { index, layer: None }, Changed { layers: vec![id], tiles: vec![], structure: true, vectors: vec![] })
             }
             UndoRecord::DeleteLayer { index, layer: None } => {
                 let id = doc.layers.get(index).map(|l| l.id);
                 let removed = id.and_then(|id| doc.delete_layer(id).ok()).map(|(_, l)| l);
-                (UndoRecord::DeleteLayer { index, layer: removed }, Changed { layers: id.into_iter().collect(), tiles: vec![], structure: true })
+                (UndoRecord::DeleteLayer { index, layer: removed }, Changed { layers: id.into_iter().collect(), tiles: vec![], structure: true, vectors: vec![] })
             }
             UndoRecord::MoveLayer { id, from, to } => {
                 let _ = doc.move_layer(id, from);
-                (UndoRecord::MoveLayer { id, from: to, to: from }, Changed { layers: vec![id], tiles: vec![], structure: true })
+                (UndoRecord::MoveLayer { id, from: to, to: from }, Changed { layers: vec![id], tiles: vec![], structure: true, vectors: vec![] })
             }
             UndoRecord::Props { id, props } => {
                 let old = doc.set_props(id, props).unwrap_or_else(|_| LayerProps::named(String::new()));
-                (UndoRecord::Props { id, props: old }, Changed { layers: vec![id], tiles: vec![], structure: false })
+                (UndoRecord::Props { id, props: old }, Changed { layers: vec![id], tiles: vec![], structure: false, vectors: vec![] })
             }
             UndoRecord::Arrange(a) => {
                 let before = doc.set_arrangement(a);
-                (UndoRecord::Arrange(before), Changed { layers: vec![], tiles: vec![], structure: true })
+                (UndoRecord::Arrange(before), Changed { layers: vec![], tiles: vec![], structure: true, vectors: vec![] })
             }
             UndoRecord::Background(c) => {
                 let old = std::mem::replace(&mut doc.background, c);
-                (UndoRecord::Background(old), Changed { layers: vec![], tiles: vec![], structure: true })
+                (UndoRecord::Background(old), Changed { layers: vec![], tiles: vec![], structure: true, vectors: vec![] })
             }
             UndoRecord::Mask { id, mask } => {
                 let old = match doc.layer_mut(id) {
                     Some(l) => std::mem::replace(&mut l.mask, mask),
                     None => mask,
                 };
-                (UndoRecord::Mask { id, mask: old }, Changed { layers: vec![id], tiles: vec![], structure: true })
+                (UndoRecord::Mask { id, mask: old }, Changed { layers: vec![id], tiles: vec![], structure: true, vectors: vec![] })
             }
+            UndoRecord::Vector { id, strokes } => {
+                let old = match doc.layer_mut(id) {
+                    Some(l) => std::mem::replace(&mut l.vector, strokes),
+                    None => strokes,
+                };
+                (UndoRecord::Vector { id, strokes: old }, Changed { layers: vec![id], tiles: vec![], structure: true, vectors: vec![id] })
+            }
+            UndoRecord::Convert { id, kind, strokes } => {
+                let Some(l) = doc.layer_mut(id) else {
+                    return (UndoRecord::Convert { id, kind, strokes }, Changed::default());
+                };
+                let old_kind = std::mem::replace(&mut l.kind, kind);
+                let old_strokes = std::mem::replace(&mut l.vector, strokes);
+                (
+                    UndoRecord::Convert { id, kind: old_kind, strokes: old_strokes },
+                    Changed { layers: vec![id], tiles: vec![], structure: true, vectors: vec![id] },
+                )
+            }
+            UndoRecord::Motion { motion } => {
+                let old = std::mem::replace(&mut doc.motion, motion);
+                (UndoRecord::Motion { motion: old }, Changed { layers: vec![], tiles: vec![], structure: true, vectors: vec![] })
+            }
+            UndoRecord::Frame { id, index, layers } => match layers {
+                Some(layers) => {
+                    let mut tiles = Vec::new();
+                    let mut vectors = Vec::new();
+                    let n = layers.len();
+                    doc.attach_subtree(index, layers);
+                    for l in &doc.layers[index.min(doc.layers.len())..(index + n).min(doc.layers.len())] {
+                        if l.vector.is_some() {
+                            vectors.push(l.id);
+                        }
+                        if let Some(g) = &l.pixels {
+                            tiles.extend(g.keys().map(|k| (l.id, *k)));
+                        }
+                        if let Some(m) = &l.mask {
+                            tiles.extend(m.keys().map(|k| (l.id.mask(), *k)));
+                        }
+                    }
+                    (UndoRecord::Frame { id, index, layers: None }, Changed { layers: vec![id], tiles, structure: true, vectors })
+                }
+                None => match doc.detach_subtree(id) {
+                    Ok((index, layers)) => (UndoRecord::Frame { id, index, layers: Some(layers) }, Changed { layers: vec![id], tiles: vec![], structure: true, vectors: vec![] }),
+                    Err(_) => (UndoRecord::Frame { id, index, layers: None }, Changed::default()),
+                },
+            },
             UndoRecord::Group(records) => {
                 let mut inverses = Vec::with_capacity(records.len());
                 let mut changed = Changed::default();
@@ -145,6 +203,7 @@ impl UndoRecord {
                     changed.layers.extend(c.layers);
                     changed.tiles.extend(c.tiles);
                     changed.structure |= c.structure;
+                    changed.vectors.extend(c.vectors);
                 }
                 inverses.reverse();
                 (UndoRecord::Group(inverses), changed)

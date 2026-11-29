@@ -81,7 +81,24 @@ class PanelScreenshots {
     }
 
     @Test
-    fun layersPanel() = withEngine { engine, state ->
+    fun motionBar() = withEngine { engine, state ->
+        engine.command(Commands.motionEnable())
+        engine.command(Commands.addFrame())
+        engine.sync(); engine.pollEvents().forEach(state::onEvent)
+        state.requestFrameThumbnails()
+        engine.sync(); engine.pollEvents().forEach(state::onEvent)
+        shoot("motion-bar", 420, 150, engine, state) { pesto.ui.editor.MotionBar(state, pesto.ui.editor.UiState()) }
+    }
+
+    @Test
+    fun motionSettings() = withEngine { engine, state ->
+        engine.command(Commands.motionEnable())
+        engine.sync(); engine.pollEvents().forEach(state::onEvent)
+        shoot("motion-settings", 330, 500, engine, state) { pesto.ui.editor.MotionSettingsContent(state) }
+    }
+
+    @Test
+    fun layerStrip() = withEngine { engine, state ->
         engine.command(Commands.addLayer())
         engine.command(Commands.addLayer())
         engine.command(Commands.addLayer())
@@ -93,6 +110,8 @@ class PanelScreenshots {
         engine.sync(); engine.pollEvents().forEach(state::onEvent)
         state.setClipped(ids[2], true)
         engine.sync(); engine.pollEvents().forEach(state::onEvent)
-        shoot("layers-panel", 300, 560, engine, state) { LayersPanel(state, pesto.ui.editor.UiState(), androidx.compose.ui.Modifier.height(500.dp)) }
+        shoot("layer-strip", 180, 560, engine, state) {
+            pesto.ui.editor.LayerThumbnails(state, pesto.ui.editor.UiState(), 0.dp, 520.dp)
+        }
     }
 }

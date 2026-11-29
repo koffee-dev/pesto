@@ -53,7 +53,7 @@ fun OptionsStrip(state: EditorState, ui: UiState) {
                     ui.toggle(Popover.Color, anchors["color"] ?: Rect.Zero)
                 }
             }
-            if (tool == FrescoTool.PixelBrush || tool == FrescoTool.Eraser) {
+            if (tool == FrescoTool.PixelBrush || tool == FrescoTool.Eraser || tool == FrescoTool.VectorBrush) {
                 val s = state.current
                 Well("${s.size.roundToInt()}", null, s.size, 1f..1000f, state::setSize,
                     onOpen = { ui.toggle(Popover.SizeWell, anchors["size"] ?: Rect.Zero) },
@@ -65,12 +65,15 @@ fun OptionsStrip(state: EditorState, ui: UiState) {
                 Well("", FrescoIcons.Smoothing, s.smoothing, 0f..100f, state::setSmoothing,
                     onOpen = { ui.toggle(Popover.SmoothingWell, anchors["smoothing"] ?: Rect.Zero) },
                     modifier = Modifier.anchor("smoothing"))
-                IconButton(FrescoIcons.PaintInside, "Paint inside", {
-                    val on = state.togglePaintInside()
-                    ui.toasts.show(if (on) "Paint inside on" else "Paint inside off", ToastStyle.Blue)
-                }, selected = state.paintInside, size = 32.dp)
-                IconButton(FrescoIcons.BrushSettings, "Brush settings", { ui.close(); ui.brushSettingsOpen = !ui.brushSettingsOpen },
-                    selected = ui.brushSettingsOpen, size = 32.dp)
+                // Paint Inside and the pixel Brush settings panel don't apply to vector strokes.
+                if (tool != FrescoTool.VectorBrush) {
+                    IconButton(FrescoIcons.PaintInside, "Paint inside", {
+                        val on = state.togglePaintInside()
+                        ui.toasts.show(if (on) "Paint inside on" else "Paint inside off", ToastStyle.Blue)
+                    }, selected = state.paintInside, size = 32.dp)
+                    IconButton(FrescoIcons.BrushSettings, "Brush settings", { ui.close(); ui.brushSettingsOpen = !ui.brushSettingsOpen },
+                        selected = ui.brushSettingsOpen, size = 32.dp)
+                }
             }
         }
     }

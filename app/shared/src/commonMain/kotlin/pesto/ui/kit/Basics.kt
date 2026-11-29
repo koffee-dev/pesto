@@ -20,6 +20,8 @@ import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -82,6 +84,7 @@ fun IconButton(
     Box(
         modifier.size(size).clip(PanelShape)
             .background(if (selected) c.selectedTile else Color.Transparent)
+            .semantics { this.selected = selected }
             .combinedClickable(
                 interactionSource = null, indication = null, enabled = enabled, role = Role.Button,
                 onLongClick = onLongPress, onClick = onClick,

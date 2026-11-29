@@ -1,13 +1,14 @@
 //! The engine state machine: handles one command at a time on the render thread. `Engine` wraps it
 //! in a thread; replay and tests drive it directly.
 
-use super::commands::{BrushSummary, Command, EngineConfig, Event, LayerCommand, LayerInfo};
+use super::commands::{BrushSummary, Command, EngineConfig, Event, LayerCommand, LayerInfo, MotionCommand, MotionInfo};
 use crate::brush::library::Library;
 use crate::brush::{BrushPreset, DabBlend, DabParams, DynamicsEval, StrokeParams, TipShape};
 use crate::doc::file::{self, FileError};
 use crate::doc::journal::{ActionKind, Journal, JournalWriter, RawEntry};
 use crate::doc::undo::{capture_tiles, UndoRecord, UndoStack};
-use crate::doc::{BlendMode, Document, EditTarget, LayerId};
+use crate::doc::vector::{self, VectorPoint, VectorStroke};
+use crate::doc::{BlendMode, Document, EditTarget, Layer, LayerId, LayerKind, Motion, Playback};
 use crate::gpu::blend::blend_reference;
 use crate::geom::{IRect, ViewTransform};
 use crate::gpu::composite::{Compositor, LayerView};
@@ -17,6 +18,7 @@ use crate::gpu::{GpuContext, TileGrid, TileKey};
 use crate::input::{InputSample, StrokePhase, ToolKind};
 use crate::pressure::{PressureCurve, PressureLut, PressurePreset};
 use crate::record::{is_recorded, Recording};
+use crate::stroke::vector::VectorBuilder;
 use crate::stroke::{StrokeBuilder, StrokeSettings};
 use crate::stroke_render::{StrokeRenderer, TextureRef, TipAtlas, TipRef, LAYER_FORMAT};
 use glam::{IVec2, UVec2, Vec2};
@@ -59,6 +61,23 @@ struct ActiveStroke {
     last_pressure: f32,
 }
 
+/// A vector stroke in progress: either a new stroke's centre line or an eraser path.
+struct ActiveVector {
+    layer: LayerId,
+    builder: VectorBuilder,
+    /// Eraser: the samples it swept (whole strokes they touch are removed).
+    points: Vec<VectorPoint>,
+    preset: crate::brush::BrushPreset,
+    color: [f32; 4],
+    size_px: f32,
+    /// Brush opacity with the colour's alpha folded in (applied once at merge time).
+    opacity: f32,
+    /// Mouse/finger pressure override.
+    fixed: Option<f32>,
+    eraser: bool,
+    last_pressure: f32,
+}
+
 struct DocState {
     doc: Document,
     path: PathBuf,
@@ -95,6 +114,7 @@ pub struct Core {
     pressure_points: Vec<[f32; 2]>,
     fixed_pressure: f32,
     stroke: Option<ActiveStroke>,
+    vector: Option<ActiveVector>,
     rejected: bool,
     next_seed: u64,
     view: ViewTransform,
@@ -103,6 +123,12 @@ pub struct Core {
     view_renderer: Option<(wgpu::TextureFormat, ViewRenderer)>,
     recording: Option<Recording>,
     newest_input_ns: i64,
+    /// Motion playback running (transient).
+    playing: bool,
+    /// When the current playback frame started.
+    frame_started: Instant,
+    /// +1 forward, -1 backward (Bounce playback).
+    bounce_dir: i32,
 }
 
 fn atlas_for(gpu: &GpuContext, lib: &Library) -> TipAtlas {
@@ -131,6 +157,7 @@ impl Core {
             pressure_points: medium.points.iter().map(|p| [p.x, p.y]).collect(),
             fixed_pressure: 1.0,
             stroke: None,
+            vector: None,
             rejected: false,
             next_seed: 1,
             view: ViewTransform::default(),
@@ -139,6 +166,9 @@ impl Core {
             view_renderer: None,
             recording: None,
             newest_input_ns: 0,
+            playing: false,
+            frame_started: Instant::now(),
+            bounce_dir: 1,
             library,
             gpu,
         }
@@ -312,7 +342,7 @@ impl Core {
                 }
             }
             Command::RequestBrushes => {
-                let list = self.library.presets.iter().map(|p| BrushSummary { id: p.id.clone(), name: p.name.clone(), category: p.category.clone(), defaults: p.defaults }).collect();
+                let list = self.library.presets.iter().map(|p| BrushSummary { id: p.id.clone(), name: p.name.clone(), category: p.category.clone(), defaults: p.defaults, vector: p.vector.is_some() }).collect();
                 self.events.push(Event::Brushes(list));
             }
             Command::Background => {
@@ -333,6 +363,7 @@ impl Core {
                 }
             }
             Command::RequestFrame { vsync_ns } => self.frame(vsync_ns),
+            Command::Motion(mc) => self.motion_command(mc),
         }
     }
 
@@ -365,6 +396,7 @@ impl Core {
         self.view_from_user = false;
         self.fit_view_if_default();
         self.emit_layers();
+        self.emit_motion();
         self.emit_undo_state();
         Ok(())
     }
@@ -392,6 +424,10 @@ impl Core {
                 0
             }
         };
+        if recovered > 0 {
+            // Journal replay restores vector stroke lists but not their raster caches.
+            self.rasterize_document_vectors(&mut doc);
+        }
         if let Err(e) = self.install_document(doc, path.to_path_buf()) {
             return self.error(e);
         }
@@ -696,8 +732,13 @@ impl Core {
 
     /// Queues a journal entry (state after the action) and compacts when the journal is large.
     fn journal(&mut self, action: ActionKind, tiles: &[(LayerId, TileKey)]) {
+        self.journal_with_vectors(action, tiles, &[]);
+    }
+
+    /// As [`Self::journal`], also recording the stroke lists of `vector_layers`.
+    fn journal_with_vectors(&mut self, action: ActionKind, tiles: &[(LayerId, TileKey)], vector_layers: &[LayerId]) {
         let Some(d) = &mut self.doc else { return };
-        let raw = RawEntry::capture(&d.doc, &self.gpu, action, tiles);
+        let raw = RawEntry::capture(&d.doc, &self.gpu, action, tiles, vector_layers);
         let bytes: u64 = raw.tiles.iter().map(|t| t.2.as_ref().map_or(0, |b| b.len() as u64)).sum();
         // Fast PNG compression roughly halves tile data.
         d.journal_estimate += bytes / 2 + JOURNAL_ENTRY_OVERHEAD;
@@ -709,8 +750,71 @@ impl Core {
 
     fn emit_layers(&mut self) {
         let Some(d) = &self.doc else { return };
-        let layers = d.doc.layers.iter().map(|l| LayerInfo { id: l.id, kind: l.kind, props: l.props.clone(), has_mask: l.mask.is_some(), parent: l.parent }).collect();
-        self.events.push(Event::LayersChanged { layers, active: d.doc.active, edit_target: d.doc.edit_target });
+        let current = d.doc.current_frame();
+        let layers: Vec<LayerInfo> = d
+            .doc
+            .layers
+            .iter()
+            .enumerate()
+            // With Motion, the strip lists the current frame's layers (frame groups stay hidden).
+            .filter(|(_, l)| {
+                let frame_groups = d.doc.motion.as_ref().map(|m| &m.frames);
+                if frame_groups.is_some_and(|f| f.contains(&l.id)) {
+                    return false;
+                }
+                current.is_none_or(|f| d.doc.frame_group_of(l.id) == Some(f))
+            })
+            .map(|(index, l)| LayerInfo {
+                id: l.id,
+                kind: l.kind,
+                props: l.props.clone(),
+                has_mask: l.mask.is_some(),
+                // The frame group is an internal container: its children look top-level in the UI.
+                parent: l.parent.filter(|p| Some(*p) != current),
+                index,
+            })
+            .collect();
+        let active = if current.is_none_or(|f| d.doc.frame_group_of(d.doc.active) == Some(f)) {
+            d.doc.active
+        } else {
+            layers.iter().rev().find(|l: &&LayerInfo| l.kind != LayerKind::Group).map_or(d.doc.active, |l| l.id)
+        };
+        self.events.push(Event::LayersChanged { layers, active, edit_target: d.doc.edit_target });
+    }
+
+    /// `Motion` state for the frame strip and settings popover.
+    fn motion_info(&self) -> MotionInfo {
+        match self.doc.as_ref().and_then(|d| d.doc.motion.clone()) {
+            Some(m) => MotionInfo {
+                enabled: m.enabled,
+                frames: m.frames,
+                current: m.current,
+                playing: self.playing,
+                fps: m.fps,
+                playback: m.playback,
+                onion_skin: m.onion_skin,
+                onion_frames: m.onion_frames,
+                onion_opacity: m.onion_opacity,
+                timeline: m.timeline,
+            },
+            None => MotionInfo {
+                enabled: false,
+                frames: vec![],
+                current: 0,
+                playing: false,
+                fps: 12,
+                playback: Playback::Loop,
+                onion_skin: false,
+                onion_frames: 3,
+                onion_opacity: 0.4,
+                timeline: false,
+            },
+        }
+    }
+
+    fn emit_motion(&mut self) {
+        let info = self.motion_info();
+        self.events.push(Event::Motion(info));
     }
 
     fn emit_document_info(&mut self) {
@@ -727,8 +831,10 @@ impl Core {
 
     fn layer_command(&mut self, lc: LayerCommand) {
         self.commit_stroke();
+        self.commit_vector();
         let Some(d) = &mut self.doc else { return };
         let mut tiles = Vec::new();
+        let mut vector_layers: Vec<LayerId> = Vec::new();
         let is_cut = matches!(lc, LayerCommand::Cut { .. });
         let action = match lc {
             LayerCommand::Add => {
@@ -741,6 +847,31 @@ impl Core {
                     }
                     Err(e) => return self.error(e),
                 }
+            }
+            LayerCommand::AddVector => {
+                let index = d.doc.active_index() + 1;
+                match d.doc.add_layer_kind(d.doc.active, crate::doc::LayerKind::Vector) {
+                    Ok(id) => {
+                        d.doc.active = id;
+                        d.undo.push(UndoRecord::AddLayer { id, index, layer: None });
+                        ActionKind::LayerAdd
+                    }
+                    Err(e) => return self.error(e),
+                }
+            }
+            LayerCommand::ConvertToPixel { id } => {
+                let Some(layer) = d.doc.layer(id) else { return };
+                let old_kind = layer.kind;
+                let old_strokes = layer.vector.clone();
+                if old_kind != crate::doc::LayerKind::Vector {
+                    return;
+                }
+                let layer = d.doc.layer_mut(id).expect("checked");
+                layer.kind = crate::doc::LayerKind::Pixel;
+                layer.vector = None;
+                d.undo.push(UndoRecord::Convert { id, kind: old_kind, strokes: old_strokes });
+                vector_layers.push(id);
+                ActionKind::LayerProps
             }
             LayerCommand::Delete { id } => {
                 if let Err(e) = delete_layers(d, &[id]) {
@@ -916,7 +1047,7 @@ impl Core {
                     d.doc.active = id;
                     d.doc.edit_target = EditTarget::Pixels;
                 }
-                d.compositor.set_active(d.doc.active_index());
+                d.compositor.set_active(d.doc.active);
                 return self.emit_layers();
             }
             LayerCommand::Duplicate { id } => {
@@ -925,12 +1056,19 @@ impl Core {
                 props.name = format!("{} copy", props.name);
                 let keys: Vec<TileKey> = src.pixels.as_ref().map(|g| g.keys().copied().collect()).unwrap_or_default();
                 let data = src.pixels.as_ref().map(|g| g.read_tiles(&self.gpu, &keys)).unwrap_or_default();
+                let strokes = src.vector.clone();
                 let index = d.doc.index_of(id).map_or(0, |i| i + 1);
-                let new_id = match d.doc.add_layer(id) {
+                let new_id = match d.doc.add_layer_kind(id, src.kind) {
                     Ok(n) => n,
                     Err(e) => return self.error(e),
                 };
                 let _ = d.doc.set_props(new_id, props);
+                if let Some(layer) = d.doc.layer_mut(new_id) {
+                    layer.vector = strokes;
+                    if layer.vector.is_some() {
+                        vector_layers.push(new_id);
+                    }
+                }
                 if let Some(grid) = d.doc.layer_mut(new_id).and_then(|l| l.pixels.as_mut()) {
                     for (k, bytes) in keys.iter().zip(data) {
                         if let Some(b) = bytes {
@@ -982,7 +1120,14 @@ impl Core {
                 ActionKind::LayerMerge
             }
             LayerCommand::HideOthers { id } => {
-                let others: Vec<LayerId> = d.doc.layers.iter().filter(|l| l.id != id).map(|l| l.id).collect();
+                let current = d.doc.current_frame();
+                let others: Vec<LayerId> = d
+                    .doc
+                    .layers
+                    .iter()
+                    .filter(|l| l.id != id && current.is_none_or(|f| d.doc.frame_group_of(l.id) == Some(f)))
+                    .map(|l| l.id)
+                    .collect();
                 if others.is_empty() {
                     return;
                 }
@@ -1011,7 +1156,7 @@ impl Core {
                     return self.error(e);
                 }
                 d.undo.push(UndoRecord::Arrange(before));
-                d.compositor.set_active(d.doc.active_index());
+                d.compositor.set_active(d.doc.active);
                 ActionKind::LayerMove
             }
             LayerCommand::Ungroup { id } => {
@@ -1109,29 +1254,45 @@ impl Core {
                 let keys: Vec<TileKey> = grid.keys().copied().collect();
                 let before = capture_tiles(&self.gpu, grid, keys.iter().copied());
                 grid.clear();
+                if let Some(l) = d.doc.layer_mut(id) {
+                    if l.vector.is_some() {
+                        l.vector = Some(Vec::new());
+                        vector_layers.push(id);
+                    }
+                }
                 d.undo.push(UndoRecord::Pixels { layer: id, tiles: before });
                 d.compositor.invalidate(keys.iter().copied());
                 tiles = keys.into_iter().map(|k| (id, k)).collect();
                 ActionKind::LayerClear
             }
         };
+        if d.doc.motion.is_some() {
+            d.doc.focus_current_frame();
+        }
         d.compositor.invalidate_all();
-        self.journal(action, &tiles);
+        self.journal_with_vectors(action, &tiles, &vector_layers);
         self.emit_layers();
         self.emit_undo_state();
     }
 
     fn undo_redo(&mut self, undo: bool) {
         self.commit_stroke();
-        let Some(d) = &mut self.doc else { return };
-        let changed = if undo { d.undo.undo(&mut d.doc, &self.gpu) } else { d.undo.redo(&mut d.doc, &self.gpu) };
+        self.commit_vector();
+        let changed = {
+            let Some(d) = &mut self.doc else { return };
+            if undo { d.undo.undo(&mut d.doc, &self.gpu) } else { d.undo.redo(&mut d.doc, &self.gpu) }
+        };
         let Some(changed) = changed else { return };
-        if changed.structure || changed.tiles.is_empty() {
-            d.compositor.invalidate_all();
-        } else {
-            d.compositor.invalidate(changed.tiles.iter().map(|(_, k)| *k));
+        self.rerasterize_changed(&changed.vectors);
+        {
+            let Some(d) = &mut self.doc else { return };
+            if changed.structure || changed.tiles.is_empty() {
+                d.compositor.invalidate_all();
+            } else {
+                d.compositor.invalidate(changed.tiles.iter().map(|(_, k)| *k));
+            }
         }
-        self.journal(if undo { ActionKind::Undo } else { ActionKind::Redo }, &changed.tiles);
+        self.journal_with_vectors(if undo { ActionKind::Undo } else { ActionKind::Redo }, &changed.tiles, &changed.vectors);
         self.emit_layers();
         self.emit_document_info();
         self.emit_undo_state();
@@ -1148,7 +1309,12 @@ impl Core {
         }
         match phase {
             StrokePhase::Down => {
+                if self.playing {
+                    self.playing = false;
+                    self.emit_motion();
+                }
                 self.commit_stroke();
+                self.commit_vector();
                 self.rejected = false;
                 if !self.begin_stroke(tool) {
                     self.rejected = true;
@@ -1165,10 +1331,15 @@ impl Core {
                 if !self.rejected {
                     // The lift-off event's pressure is unreliable (often 0); the natural end taper
                     // comes from the samples before it.
-                    let last = self.stroke.as_ref().map_or(0.0, |s| s.last_pressure);
+                    let last = self
+                        .stroke
+                        .as_ref()
+                        .map_or(0.0, |s| s.last_pressure)
+                        .max(self.vector.as_ref().map_or(0.0, |v| v.last_pressure));
                     let lifted: Vec<InputSample> = samples.iter().map(|s| InputSample { pressure: last, ..*s }).collect();
                     self.add_samples(&lifted, Vec::new());
                     self.commit_stroke();
+                    self.commit_vector();
                 }
                 self.rejected = false;
             }
@@ -1176,27 +1347,73 @@ impl Core {
                 self.renderer.cancel();
                 self.predictor.cancel();
                 self.stroke = None;
+                self.vector = None;
                 self.rejected = false;
             }
         }
     }
 
+    /// Makes `kind` the active layer, adding a new empty layer above the active one when the
+    /// active layer is of the other kind (Fresco's automatic layer-kind routing).
+    fn ensure_layer(&mut self, kind: LayerKind) -> Option<LayerId> {
+        let active = self.doc.as_ref()?.doc.active;
+        if self.doc.as_ref().and_then(|d| d.doc.layer(active)).is_some_and(|l| l.kind == kind) {
+            return Some(active);
+        }
+        let id = {
+            let d = self.doc.as_mut()?;
+            let id = d.doc.add_layer_kind(active, kind).ok()?;
+            d.doc.active = id;
+            let index = d.doc.index_of(id)?;
+            d.undo.push(UndoRecord::AddLayer { id, index, layer: None });
+            id
+        };
+        self.journal(ActionKind::LayerAdd, &[]);
+        self.emit_layers();
+        self.emit_undo_state();
+        Some(id)
+    }
+
     fn begin_stroke(&mut self, tool: ToolKind) -> bool {
+        let (active, on_mask, active_kind, preset) = {
+            let Some(d) = &self.doc else { return false };
+            let active = d.doc.active;
+            let on_mask = d.doc.edit_target == EditTarget::Mask && d.doc.layer(active).is_some_and(|l| l.mask.is_some());
+            (active, on_mask, d.doc.layer(active).map(|l| l.kind), self.library.get(&self.brush.preset_id))
+        };
+        let erase = self.eraser || tool == ToolKind::StylusEraser;
+        if on_mask {
+            return self.begin_pixel_stroke(tool, active, true, preset);
+        }
+        if preset.vector.is_some() && !erase {
+            let Some(layer) = self.ensure_layer(LayerKind::Vector) else { return false };
+            return self.begin_vector_stroke(tool, layer, preset, false);
+        }
+        if erase && active_kind == Some(LayerKind::Vector) {
+            return self.begin_vector_stroke(tool, active, preset, true);
+        }
+        if active_kind == Some(LayerKind::Vector) {
+            // A pixel brush on a vector layer draws on a new pixel layer above it.
+            let Some(layer) = self.ensure_layer(LayerKind::Pixel) else { return false };
+            return self.begin_pixel_stroke(tool, layer, false, preset);
+        }
+        self.begin_pixel_stroke(tool, active, false, preset)
+    }
+
+    fn begin_pixel_stroke(&mut self, tool: ToolKind, layer: LayerId, on_mask: bool, preset: crate::brush::BrushPreset) -> bool {
         let Some(d) = &self.doc else { return false };
-        let layer = d.doc.active;
-        if let Err(reason) = d.doc.can_paint(layer) {
+        let check = if on_mask { d.doc.can_draw(layer).map(|_| ()) } else { d.doc.can_paint(layer) };
+        if let Err(reason) = check {
             self.events.push(Event::StrokeRejected { reason });
             return false;
         }
-        let on_mask = d.doc.edit_target == EditTarget::Mask && d.doc.layer(layer).is_some_and(|l| l.mask.is_some());
         let alpha_lock = !on_mask && d.doc.layer(layer).is_some_and(|l| l.props.alpha_lock);
-        let preset = self.library.get(&self.brush.preset_id);
         let erase = self.eraser || tool == ToolKind::StylusEraser;
         // On a mask, painting adds hidden coverage (white, Normal) and erasing removes it.
         let mode = if erase { DabBlend::Erase } else if on_mask { DabBlend::Normal } else { preset.dab_blend };
         let color = if on_mask { [1.0, 1.0, 1.0, 1.0] } else { self.color };
         let params = StrokeParams { size_px: self.brush.size_px, flow: self.brush.flow, opacity: self.brush.opacity, color };
-        let layer = if on_mask { layer.mask() } else { layer };
+        let target = if on_mask { layer.mask() } else { layer };
         let seed = self.next_seed;
         self.next_seed += 1;
         let spacing_eval = Arc::new(DynamicsEval::new(&preset, &params, seed));
@@ -1210,12 +1427,13 @@ impl Core {
         builder.set_diameter_fn(Arc::new(move |p| spacing_eval.diameter_at(p)));
         let (tip, texture) = Self::tip_and_texture(&preset, self.renderer.atlas());
         self.renderer.begin(&self.gpu, d.doc.size, mode, self.brush.opacity, alpha_lock);
+        self.vector = None;
         self.stroke = Some(ActiveStroke {
             builder,
             dynamics: DynamicsEval::new(&preset, &params, seed),
             tip,
             texture,
-            layer,
+            layer: target,
             predicted: Vec::new(),
             preset,
             params,
@@ -1225,7 +1443,43 @@ impl Core {
         true
     }
 
+    fn begin_vector_stroke(&mut self, tool: ToolKind, layer: LayerId, preset: crate::brush::BrushPreset, eraser: bool) -> bool {
+        let Some(d) = &self.doc else { return false };
+        if let Err(reason) = d.doc.can_draw(layer) {
+            self.events.push(Event::StrokeRejected { reason });
+            return false;
+        }
+        let fixed = matches!(tool, ToolKind::Mouse | ToolKind::Finger).then_some(self.fixed_pressure);
+        self.stroke = None;
+        self.vector = Some(ActiveVector {
+            layer,
+            builder: VectorBuilder::new(if eraser { 0.0 } else { self.brush.smoothing }),
+            points: Vec::new(),
+            preset,
+            color: self.color,
+            size_px: self.brush.size_px,
+            opacity: self.brush.opacity * self.color[3],
+            fixed,
+            eraser,
+            last_pressure: 0.0,
+        });
+        true
+    }
+
     fn add_samples(&mut self, samples: &[InputSample], predicted: Vec<InputSample>) {
+        if self.vector.is_some() {
+            let lut = &self.lut;
+            let vector = self.vector.as_mut().expect("checked");
+            for s in samples {
+                vector.last_pressure = s.pressure;
+                if vector.eraser {
+                    vector.points.push(VectorPoint { x: s.pos.x, y: s.pos.y, pressure: 1.0 });
+                } else {
+                    vector.builder.push(*s, lut, vector.fixed);
+                }
+            }
+            return;
+        }
         let Some(s) = &mut self.stroke else { return };
         let mut dabs: Vec<DabParams> = Vec::new();
         for sample in samples {
@@ -1264,10 +1518,522 @@ impl Core {
         self.emit_undo_state();
     }
 
+    // ---- vector strokes ------------------------------------------------------------------
+
+    /// Finishes a vector stroke or eraser path: changes the layer's stroke list, re-renders its
+    /// raster cache, records undo and journals the new stroke list.
+    fn commit_vector(&mut self) {
+        let Some(mut v) = self.vector.take() else { return };
+        let Some(d) = &self.doc else { return };
+        let Some(before) = d.doc.layer(v.layer).and_then(|l| l.vector.clone()) else { return };
+        let mut after = before.clone();
+        let action = if v.eraser {
+            if v.points.is_empty() {
+                return;
+            }
+            after.retain(|s| !vector::touched_by(s, &v.points, v.size_px * 0.5));
+            if after.len() == before.len() {
+                return;
+            }
+            ActionKind::LayerClear
+        } else {
+            let points = v.builder.finish(&self.lut, v.fixed);
+            if points.is_empty() {
+                return;
+            }
+            let id = self.next_seed;
+            self.next_seed += 1;
+            after.push(VectorStroke {
+                id,
+                brush: v.preset.id.clone(),
+                color: v.color,
+                size_px: v.size_px,
+                opacity: v.opacity,
+                points,
+                style: v.preset.vector.unwrap_or_default(),
+            });
+            ActionKind::Stroke
+        };
+        {
+            let Some(d) = self.doc.as_mut() else { return };
+            if let Some(l) = d.doc.layer_mut(v.layer) {
+                l.vector = Some(after);
+            }
+            d.undo.push(UndoRecord::Vector { id: v.layer, strokes: Some(before) });
+        }
+        self.rasterize_vector(v.layer);
+        self.journal_with_vectors(action, &[], &[v.layer]);
+        self.emit_layers();
+        self.emit_undo_state();
+    }
+
+    /// Rebuilds a vector layer's raster cache from its stroke list (tile PNGs are only a cache;
+    /// the strokes are the editable data).
+    fn rasterize_vector(&mut self, layer: LayerId) {
+        let Some(d) = self.doc.as_mut() else { return };
+        let Some(strokes) = d.doc.layer(layer).and_then(|l| l.vector.clone()) else { return };
+        let size = d.doc.size;
+        let Some(grid) = d.doc.grid_mut(layer) else { return };
+        grid.clear();
+        for s in &strokes {
+            let dabs = vector::dabs(s);
+            if dabs.is_empty() {
+                continue;
+            }
+            self.renderer.begin(&self.gpu, size, DabBlend::Normal, s.opacity, false);
+            self.renderer.add_dabs(&self.gpu, &dabs, TipRef::Round { hardness: 1.0 }, None);
+            self.renderer.merge_into(&self.gpu, grid);
+        }
+        if let Some(c) = self.doc.as_mut().map(|d| &mut d.compositor) {
+            c.invalidate_all();
+        }
+    }
+
+    /// Re-renders vector layers an undo/redo returned to their stroke data.
+    fn rerasterize_changed(&mut self, ids: &[LayerId]) {
+        for id in ids {
+            if self.doc.as_ref().and_then(|d| d.doc.layer(*id)).is_some_and(|l| l.vector.is_some()) {
+                self.rasterize_vector(*id);
+            }
+        }
+    }
+
+    /// Re-renders every vector layer of `doc` (after journal replay, where strokes were restored
+    /// but only the saved raster tiles existed before).
+    fn rasterize_document_vectors(&mut self, doc: &mut Document) {
+        let size = doc.size;
+        let ids: Vec<LayerId> = doc.layers.iter().filter(|l| l.vector.is_some()).map(|l| l.id).collect();
+        for id in ids {
+            let strokes = doc.layer(id).and_then(|l| l.vector.clone()).unwrap_or_default();
+            let mut grid = TileGrid::new(LAYER_FORMAT, size);
+            for s in &strokes {
+                let dabs = vector::dabs(s);
+                if dabs.is_empty() {
+                    continue;
+                }
+                self.renderer.begin(&self.gpu, size, DabBlend::Normal, s.opacity, false);
+                self.renderer.add_dabs(&self.gpu, &dabs, TipRef::Round { hardness: 1.0 }, None);
+                self.renderer.merge_into(&self.gpu, &mut grid);
+            }
+            if let Some(l) = doc.layer_mut(id) {
+                l.pixels = Some(grid);
+            }
+        }
+    }
+
+    // ---- motion --------------------------------------------------------------------------
+
+    fn motion_command(&mut self, mc: MotionCommand) {
+        match mc {
+            MotionCommand::RequestState => self.emit_motion(),
+            MotionCommand::Enable => self.enable_motion(),
+            MotionCommand::Disable => {
+                if let Some(m) = self.doc.as_mut().and_then(|d| d.doc.motion.as_mut()) {
+                    m.enabled = false;
+                }
+                self.playing = false;
+                self.invalidate_composite();
+                self.journal(ActionKind::LayerProps, &[]);
+                self.emit_motion();
+            }
+            MotionCommand::AddFrame => self.add_frame(),
+            MotionCommand::DuplicateFrame => self.duplicate_frame(),
+            MotionCommand::DeleteFrame { index } => self.delete_frame(index),
+            MotionCommand::SelectFrame { index } => self.select_frame(index),
+            MotionCommand::MoveFrame { from, to } => self.move_frame(from, to),
+            MotionCommand::Play => {
+                if self.doc.as_ref().is_some_and(|d| d.doc.motion.as_ref().is_some_and(|m| m.enabled)) {
+                    self.playing = true;
+                    self.frame_started = Instant::now();
+                    self.bounce_dir = 1;
+                    self.emit_motion();
+                }
+            }
+            MotionCommand::Pause => {
+                self.playing = false;
+                self.emit_motion();
+            }
+            MotionCommand::SetSettings { fps, playback, onion_skin, onion_frames, onion_opacity, timeline } => {
+                let changed = {
+                    let Some(d) = &mut self.doc else { return };
+                    let Some(m) = &mut d.doc.motion else { return };
+                    if let Some(v) = fps {
+                        m.fps = v.clamp(1, 60);
+                    }
+                    if let Some(v) = playback {
+                        m.playback = v;
+                    }
+                    if let Some(v) = onion_skin {
+                        m.onion_skin = v;
+                    }
+                    if let Some(v) = onion_frames {
+                        m.onion_frames = v.clamp(1, 5);
+                    }
+                    if let Some(v) = onion_opacity {
+                        m.onion_opacity = v.clamp(0.0, 1.0);
+                    }
+                    if let Some(v) = timeline {
+                        m.timeline = v;
+                    }
+                    true
+                };
+                if changed {
+                    self.invalidate_composite();
+                    self.journal(ActionKind::LayerProps, &[]);
+                    self.emit_motion();
+                }
+            }
+            MotionCommand::RequestFrameThumbnail { index, max } => self.frame_thumbnail(index, max),
+        }
+    }
+
+    fn invalidate_composite(&mut self) {
+        if let Some(d) = self.doc.as_mut() {
+            d.compositor.invalidate_all();
+        }
+    }
+
+    /// Turns Motion on; the first time, today's layers become Frame 1.
+    fn enable_motion(&mut self) {
+        self.commit_stroke();
+        self.commit_vector();
+        let outcome = {
+            let Some(d) = &mut self.doc else { return };
+            match &mut d.doc.motion {
+                Some(m) => {
+                    m.enabled = true;
+                    Ok(())
+                }
+                None => {
+                    let top = d.doc.children(None);
+                    if top.is_empty() {
+                        return;
+                    }
+                    let before = d.doc.arrangement();
+                    let previous_active = d.doc.active;
+                    match d.doc.group(&top) {
+                        Ok(gid) => {
+                            let mut motion = Motion::default();
+                            motion.enabled = true;
+                            motion.frames = vec![gid];
+                            motion.current = 0;
+                            d.doc.motion = Some(motion);
+                            d.doc.active = previous_active;
+                            d.doc.focus_current_frame();
+                            d.undo.push(UndoRecord::Group(vec![
+                                UndoRecord::Motion { motion: None },
+                                UndoRecord::Arrange(before),
+                            ]));
+                            Ok(())
+                        }
+                        Err(e) => Err(e),
+                    }
+                }
+            }
+        };
+        match outcome {
+            Ok(()) => {}
+            Err(e) => return self.error(e),
+        }
+        self.invalidate_composite();
+        self.journal(ActionKind::LayerProps, &[]);
+        self.emit_layers();
+        self.emit_motion();
+        self.emit_undo_state();
+    }
+
+    fn add_frame(&mut self) {
+        self.commit_stroke();
+        self.commit_vector();
+        let Some(before) = self.doc.as_ref().and_then(|d| d.doc.motion.clone()) else { return };
+        let index = before.current;
+        let added = {
+            let Some(d) = &mut self.doc else { return };
+            d.doc.add_frame(index).map(|gid| (gid, d.doc.subtree_range(gid).map_or(0, |r| r.start)))
+        };
+        let (gid, at) = match added {
+            Ok(v) => v,
+            Err(e) => return self.error(e),
+        };
+        {
+            let Some(d) = &mut self.doc else { return };
+            d.undo.push(UndoRecord::Group(vec![
+                UndoRecord::Motion { motion: Some(before) },
+                UndoRecord::Frame { id: gid, index: at, layers: None },
+            ]));
+        }
+        self.invalidate_composite();
+        self.journal(ActionKind::LayerProps, &[]);
+        self.emit_layers();
+        self.emit_motion();
+        self.emit_undo_state();
+    }
+
+    /// Copies the current frame (all its layers, pixels, masks and vector strokes) after it.
+    fn duplicate_frame(&mut self) {
+        self.commit_stroke();
+        self.commit_vector();
+        let Some(before) = self.doc.as_ref().and_then(|d| d.doc.motion.clone()) else { return };
+        let index = before.current;
+        let Some(d) = &mut self.doc else { return };
+        let Some(frame) = before.frames.get(index).copied() else { return };
+        let Some(range) = d.doc.subtree_range(frame) else { return };
+        let size = d.doc.size;
+        let gid = LayerId(d.doc.alloc_id());
+        let mut ids = std::collections::HashMap::new();
+        let source_ids: Vec<LayerId> = d.doc.layers[range.clone()].iter().map(|l| l.id).collect();
+        for id in source_ids {
+            ids.insert(id, LayerId(d.doc.alloc_id()));
+        }
+        ids.insert(frame, gid);
+        let mut copies: Vec<Layer> = Vec::with_capacity(range.len());
+        let mut tiles: Vec<(LayerId, TileKey)> = Vec::new();
+        let mut vectors: Vec<LayerId> = Vec::new();
+        for src in &d.doc.layers[range.clone()] {
+            let new_id = ids[&src.id];
+            let parent = src.parent.and_then(|p| ids.get(&p).copied());
+            let mut props = src.props.clone();
+            if src.id == frame {
+                props.name = format!("Frame {}", before.frames.len() + 1);
+            }
+            let mut layer = Layer {
+                id: new_id,
+                kind: src.kind,
+                props,
+                pixels: src.pixels.as_ref().map(|_| TileGrid::new(LAYER_FORMAT, size)),
+                mask: src.mask.as_ref().map(|_| TileGrid::new(LAYER_FORMAT, size)),
+                parent,
+                vector: src.vector.clone(),
+            };
+            if let (Some(g), Some(dst)) = (&src.pixels, &mut layer.pixels) {
+                let keys: Vec<TileKey> = g.keys().copied().collect();
+                let data = g.read_tiles(&self.gpu, &keys);
+                for (k, b) in keys.iter().zip(data) {
+                    if let Some(b) = b {
+                        dst.write_tile(&self.gpu, *k, &b);
+                        tiles.push((new_id, *k));
+                    }
+                }
+            }
+            if let (Some(m), Some(dst)) = (&src.mask, &mut layer.mask) {
+                let keys: Vec<TileKey> = m.keys().copied().collect();
+                let data = m.read_tiles(&self.gpu, &keys);
+                for (k, b) in keys.iter().zip(data) {
+                    if let Some(b) = b {
+                        dst.write_tile(&self.gpu, *k, &b);
+                        tiles.push((new_id.mask(), *k));
+                    }
+                }
+            }
+            if layer.vector.is_some() {
+                vectors.push(new_id);
+            }
+            copies.push(layer);
+        }
+        let active = copies.iter().rev().find(|l| l.kind != LayerKind::Group).map_or(gid, |l| l.id);
+        let at = range.end;
+        d.doc.attach_subtree(at, copies);
+        if let Some(m) = &mut d.doc.motion {
+            m.frames.insert(index + 1, gid);
+            m.current = index + 1;
+        }
+        d.doc.active = active;
+        d.doc.edit_target = EditTarget::Pixels;
+        d.undo.push(UndoRecord::Group(vec![
+            UndoRecord::Motion { motion: Some(before) },
+            UndoRecord::Frame { id: gid, index: at, layers: None },
+        ]));
+        d.compositor.invalidate_all();
+        self.journal_with_vectors(ActionKind::LayerProps, &tiles, &vectors);
+        self.emit_layers();
+        self.emit_motion();
+        self.emit_undo_state();
+    }
+
+    fn delete_frame(&mut self, index: usize) {
+        self.commit_stroke();
+        self.commit_vector();
+        let Some(before) = self.doc.as_ref().and_then(|d| d.doc.motion.clone()) else { return };
+        if before.frames.len() <= 1 {
+            return;
+        }
+        let idx = index.min(before.frames.len() - 1);
+        let gid = before.frames[idx];
+        let detached = {
+            let Some(d) = &mut self.doc else { return };
+            d.doc.detach_subtree(gid)
+        };
+        let (at, layers) = match detached {
+            Ok(v) => v,
+            Err(e) => return self.error(e),
+        };
+        let old_current = before.current;
+        {
+            let Some(d) = &mut self.doc else { return };
+            if let Some(m) = &mut d.doc.motion {
+                m.frames.remove(idx);
+                m.current = if idx < old_current { old_current - 1 } else { old_current.min(m.frames.len() - 1) };
+            }
+            d.doc.focus_current_frame();
+            d.undo.push(UndoRecord::Group(vec![
+                UndoRecord::Motion { motion: Some(before) },
+                UndoRecord::Frame { id: gid, index: at, layers: Some(layers) },
+            ]));
+            d.compositor.invalidate_all();
+        }
+        self.journal(ActionKind::LayerProps, &[]);
+        self.emit_layers();
+        self.emit_motion();
+        self.emit_undo_state();
+    }
+
+    fn select_frame(&mut self, index: usize) {
+        let changed = {
+            let Some(d) = &mut self.doc else { return };
+            let Some(m) = &d.doc.motion else { return };
+            if index >= m.frames.len() || index == m.current {
+                false
+            } else {
+                d.doc.select_frame(index).is_ok() && {
+                    d.compositor.invalidate_all();
+                    true
+                }
+            }
+        };
+        if changed {
+            self.playing = false;
+            self.emit_layers();
+            self.emit_motion();
+        }
+    }
+
+    fn move_frame(&mut self, from: usize, to: usize) {
+        self.commit_stroke();
+        self.commit_vector();
+        let Some(before) = self.doc.as_ref().and_then(|d| d.doc.motion.clone()) else { return };
+        let n = before.frames.len();
+        if from >= n || to >= n || from == to {
+            return;
+        }
+        let mut order = before.frames.clone();
+        let moved = order.remove(from);
+        order.insert(to, moved);
+        let old_current = before.current;
+        let current_frame = before.frames[old_current];
+        let new_current = order.iter().position(|f| *f == current_frame).unwrap_or(0);
+        let Some(d) = &mut self.doc else { return };
+        let arrangement = d.doc.arrangement();
+        let start = d.doc.subtree_range(before.frames[0]).map_or(0, |r| r.start);
+        let mut runs: Vec<(LayerId, Vec<Layer>)> = Vec::new();
+        for f in &before.frames {
+            if let Ok((_, run)) = d.doc.detach_subtree(*f) {
+                runs.push((*f, run));
+            }
+        }
+        let mut at = start;
+        for f in &order {
+            if let Some(pos) = runs.iter().position(|(id, _)| id == f) {
+                let (_, run) = runs.remove(pos);
+                let len = run.len();
+                d.doc.attach_subtree(at, run);
+                at += len;
+            }
+        }
+        if let Some(m) = &mut d.doc.motion {
+            m.frames = order;
+            m.current = new_current;
+        }
+        d.undo.push(UndoRecord::Group(vec![
+            UndoRecord::Motion { motion: Some(before) },
+            UndoRecord::Arrange(arrangement),
+        ]));
+        d.compositor.invalidate_all();
+        self.journal(ActionKind::LayerProps, &[]);
+        self.emit_layers();
+        self.emit_motion();
+        self.emit_undo_state();
+    }
+
+    /// Advances playback by one frame when its time is up (called each rendered frame).
+    fn advance_playback(&mut self) {
+        if !self.playing {
+            return;
+        }
+        let Some(d) = &self.doc else { return };
+        let Some(m) = &d.doc.motion else {
+            self.playing = false;
+            return;
+        };
+        if !m.enabled || m.frames.len() <= 1 {
+            return;
+        }
+        let interval = 1.0 / m.fps.max(1) as f32;
+        if self.frame_started.elapsed().as_secs_f32() < interval {
+            return;
+        }
+        self.frame_started = Instant::now();
+        let n = m.frames.len() as i64;
+        let mut next = m.current as i64 + self.bounce_dir as i64;
+        match m.playback {
+            Playback::Loop => next = next.rem_euclid(n),
+            Playback::Once => {
+                if next >= n {
+                    self.playing = false;
+                    self.emit_motion();
+                    return;
+                }
+                if next < 0 {
+                    next = 0;
+                }
+            }
+            Playback::Bounce => {
+                if next < 0 {
+                    next = 0;
+                    self.bounce_dir = 1;
+                } else if next >= n {
+                    next = n - 1;
+                    self.bounce_dir = -1;
+                }
+            }
+        }
+        let next = next.clamp(0, n - 1) as usize;
+        if next == m.current {
+            return;
+        }
+        if let Some(d) = &mut self.doc {
+            if d.doc.select_frame(next).is_ok() {
+                d.compositor.invalidate_all();
+            }
+        }
+        self.emit_layers();
+        self.emit_motion();
+    }
+
+    /// PNG of one frame's composited artwork for the timeline strip.
+    fn frame_thumbnail(&mut self, index: usize, max: u32) {
+        let Some(d) = &mut self.doc else { return };
+        let Some(frame) = d.doc.motion.as_ref().and_then(|m| m.frames.get(index).copied()) else { return };
+        let views = d.doc.frame_views(&[(frame, 1.0)]);
+        let size = d.doc.size;
+        d.compositor.render(&self.gpu, &views, &[], false);
+        let mut px = read_texture_rgba8(&self.gpu, d.compositor.texture(), IRect { min: IVec2::ZERO, max: size.as_ivec2() });
+        d.compositor.invalidate_all();
+        unpremultiply(&mut px);
+        let Some(img) = image::RgbaImage::from_raw(size.x, size.y, px) else { return };
+        let scale = (max.max(1) as f32 / size.max_element() as f32).min(1.0);
+        let (w, h) = (((size.x as f32 * scale) as u32).max(1), ((size.y as f32 * scale) as u32).max(1));
+        let t = image::imageops::thumbnail(&img, w, h);
+        let mut png = Vec::new();
+        if image::DynamicImage::ImageRgba8(t).write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).is_ok() {
+            self.events.push(Event::Thumbnail { layer: frame, png });
+        }
+    }
+
     // ---- frames --------------------------------------------------------------------------
 
     fn frame(&mut self, vsync_ns: i64) {
         let started = Instant::now();
+        self.advance_playback();
         let Some(d) = &mut self.doc else { return };
         // Predicted tail: a throwaway stroke buffer redrawn every frame.
         self.predictor.cancel();
@@ -1279,12 +2045,32 @@ impl Core {
                 self.predictor.add_dabs(&self.gpu, &dabs, s.tip, s.texture);
             }
         }
-        d.compositor.set_active(d.doc.active_index());
-        let views: Vec<LayerView> = d
-            .doc
-            .layer_views();
+        d.compositor.set_active(d.doc.active);
+        let onion = d.doc.motion.clone().filter(|m| m.enabled && m.onion_skin && !self.playing);
+        let views: Vec<LayerView> = match onion {
+            Some(m) => d.doc.onion_views(m.onion_frames, m.onion_frames, m.onion_opacity),
+            None => d.doc.layer_views(),
+        };
         let mut live: Vec<&StrokeRenderer> = Vec::new();
-        if self.stroke.is_some() {
+        if let Some(v) = &self.vector {
+            // Vector strokes preview live: re-render the path so far into the predictor buffer.
+            self.predictor.cancel();
+            if !v.eraser && !v.builder.points().is_empty() {
+                let preview = VectorStroke {
+                    id: 0,
+                    brush: v.preset.id.clone(),
+                    color: v.color,
+                    size_px: v.size_px,
+                    opacity: v.opacity,
+                    points: v.builder.points().to_vec(),
+                    style: v.preset.vector.unwrap_or_default(),
+                };
+                let dabs = vector::dabs(&preview);
+                self.predictor.begin(&self.gpu, d.doc.size, DabBlend::Normal, v.opacity, false);
+                self.predictor.add_dabs(&self.gpu, &dabs, TipRef::Round { hardness: 1.0 }, None);
+            }
+            live.push(&self.predictor);
+        } else if self.stroke.is_some() {
             live.push(&self.renderer);
             live.push(&self.predictor);
         }
@@ -1374,7 +2160,7 @@ fn delete_layers(d: &mut DocState, ids: &[LayerId]) -> Result<(), crate::doc::Do
     if doomed.is_empty() {
         return Ok(());
     }
-    if !d.doc.layers.iter().any(|l| l.pixels.is_some() && !doomed.contains(&l.id)) {
+    if !d.doc.layers.iter().any(|l| l.kind != crate::doc::LayerKind::Group && !doomed.contains(&l.id)) {
         return Err(crate::doc::DocError::LastLayer);
     }
     let mut records = Vec::new();

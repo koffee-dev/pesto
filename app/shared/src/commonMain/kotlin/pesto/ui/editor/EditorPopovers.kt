@@ -29,6 +29,7 @@ fun EditorPopovers(state: EditorState, ui: UiState, onAddBrushes: () -> Unit) {
     val p = ui.popover ?: return
     val side = when (p) {
         Popover.LayerActions, Popover.AddLayer -> PopoverSide.Left
+        Popover.FrameActions, Popover.MotionSettings -> PopoverSide.Top
         else -> PopoverSide.Right
     }
     PopoverBox(ui.popoverAnchor, side, onDismiss = ui::close) {
@@ -39,8 +40,21 @@ fun EditorPopovers(state: EditorState, ui: UiState, onAddBrushes: () -> Unit) {
             Popover.FlowWell -> WellSlider("Flow", state.current.flow * 100f, 1f..100f, 1f, { "${it.roundToInt()}%" }) { state.setFlow(it / 100f) }
             Popover.SmoothingWell -> WellSlider("Smoothing", state.current.smoothing, 0f..100f, 1f, { "${it.roundToInt()}" }, state::setSmoothing)
             Popover.LayerActions -> LayerActionsMenu(state, ui)
+            Popover.AddLayer -> AddLayerMenu(state, ui)
+            Popover.FrameActions -> FrameActionsMenu(state, ui)
+            Popover.MotionSettings -> MotionSettingsContent(state)
             else -> {}
         }
+    }
+}
+
+/** Add layer's sub-menu: Fresco's layer kinds the engine can create. */
+@Composable
+private fun AddLayerMenu(state: EditorState, ui: UiState) {
+    fun act(f: () -> Unit) = { f(); ui.close() }
+    Menu("Add layer") {
+        item(FrescoIcons.AddLayer, "Pixel layer", onClick = act(state::addLayer))
+        item(FrescoIcons.VectorBrush, "Vector layer", onClick = act(state::addVectorLayer))
     }
 }
 
@@ -65,12 +79,12 @@ private fun LayerActionsMenu(state: EditorState, ui: UiState) {
             if (active?.visible == false) "Show layer" else "Hide layer", active != null,
             act { active?.let { state.toggleVisible(it.id) } })
         item(FrescoIcons.HideOthers, "Hide all other layers", active != null && state.layers.size > 1, act { active?.let { state.hideOthers(it.id) } })
-        item(FrescoIcons.Trash, "Delete layer", state.layers.count { it.kind == "Pixel" } > 1 || active?.isGroup == false && state.layers.size > 1,
+        item(FrescoIcons.Trash, "Delete layer", active != null && state.canDeleteLayer(active.id),
             act { active?.let { state.deleteLayer(it.id) } })
         divider()
         item(FrescoIcons.Paste, "Paste from clipboard", state.hasLayerClipboard, act(state::pasteLayer))
         item(FrescoIcons.SelectMultiple, "Select multiple", state.layers.size > 1, act {
-            ui.sidePanel = SidePanel.Layers
+            ui.thumbnailsVisible = true
             state.startSelectMultiple()
         })
         item(FrescoIcons.Duplicate, "Duplicate layer", active?.isGroup == false, act { active?.let { state.duplicateLayer(it.id) } })
@@ -93,7 +107,8 @@ private fun LayerActionsMenu(state: EditorState, ui: UiState) {
         divider()
         if (active?.isGroup == true) item(FrescoIcons.Layers, "Ungroup", onClick = act { state.ungroup(active.id) })
         else item(FrescoIcons.Layers, "Group layer", active != null, act { active?.let { state.group(listOf(it.id)) } })
-        item(FrescoIcons.ConvertPixel, "Convert to pixel layer", enabled = false) {}
+        item(FrescoIcons.ConvertPixel, "Convert to pixel layer", active?.kind == "Vector",
+            act { active?.let { state.convertToPixel(it.id) } })
         // Merge down needs a pixel layer directly below in the same group.
         val idx = state.layers.indexOfFirst { it.id == active?.id }
         val below = state.layers.getOrNull(idx - 1)

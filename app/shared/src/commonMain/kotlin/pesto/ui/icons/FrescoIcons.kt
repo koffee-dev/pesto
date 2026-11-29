@@ -193,6 +193,8 @@ object FrescoIcons {
         stroke("M2.6 17C2.6 13.2 4.8 10.8 8.2 10.8", 1.4f)
         fill(circle(13.6f, 13.6f, 4.4f) + "M12.3 11.4L15.8 13.6L12.3 15.8Z", evenOdd = true)
     }
+    val Play = icon("Play") { fill("M6 3.6L16.4 10L6 16.4Z") }
+    val Pause = icon("Pause") { fill("M5.8 4H8.4V16H5.8ZM11.6 4H14.2V16H11.6Z") }
     val Ruler = icon("Ruler") {
         stroke("M2.6 13.6L13.6 2.6L17.4 6.4L6.4 17.4Z", 1.4f)
         stroke("M5.6 10.6L7.2 12.2M8.1 8.1L9.2 9.2M10.6 5.6L12.2 7.2", 1.2f)

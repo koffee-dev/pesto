@@ -38,6 +38,8 @@ import pesto.ui.decodeImage
 import pesto.ui.icons.FrescoIcons
 import pesto.ui.kit.FrescoIcon
 import pesto.ui.kit.FrescoText
+import pesto.ui.kit.IconButton
+import pesto.ui.kit.frescoSurface
 import pesto.ui.kit.instantTaps
 import pesto.ui.theme.Fresco
 import pesto.ui.theme.FrescoMetrics
@@ -76,61 +78,86 @@ fun LayerThumbnails(state: EditorState, ui: UiState, preferredTop: Dp, areaHeigh
     val content = Pitch * tiles - Gap + 18.dp + header
     val margin = 12.dp
     val top = preferredTop.coerceAtMost((areaHeight - margin - content).coerceAtLeast(margin))
-    Column(
-        modifier.padding(top = top).width(80.dp).heightIn(max = (areaHeight - top - margin).coerceAtLeast(Pitch))
-            .background(Fresco.colors.panel, RoundedCornerShape(2.dp)).testTag("layer-strip"),
-    ) {
-        val group = state.layers.firstOrNull { it.id == openGroup }
-        if (group != null) {
-            Row(
-                Modifier.fillMaxWidth().height(40.dp).clickable(interactionSource = null, indication = null, role = Role.Button) { openGroup = group.parent }
-                    .padding(horizontal = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                FrescoIcon(FrescoIcons.Back, "Back to all layers", size = 16.dp)
-                FrescoText(group.name, style = Fresco.type.secondary.copy(fontSize = 11.sp), color = Fresco.colors.text)
-            }
-        }
+    Row(modifier.padding(top = top)) {
+        // Select multiple lives in the strip: a check on each thumbnail and this action bar.
+        if (state.selectMultiple) MultiSelectBar(state, Modifier.align(Alignment.Top).padding(end = 8.dp))
         Column(
-            Modifier.verticalScroll(rememberScrollState()).padding(9.dp),
-            verticalArrangement = Arrangement.spacedBy(Gap),
+            Modifier.width(80.dp).heightIn(max = (areaHeight - top - margin).coerceAtLeast(Pitch))
+                .background(Fresco.colors.panel, RoundedCornerShape(2.dp)).testTag("layer-strip"),
         ) {
-            for ((uiIndex, layer) in shown.withIndex()) {
-                val dragging = dragId == layer.id
-                val selected = layer.id == state.activeLayer
-                Thumbnail(
-                    state, layer, selected,
-                    Modifier.zIndex(if (dragging) 1f else 0f).offset { IntOffset(0, if (dragging) dragDy.roundToInt() else 0) }
-                        .onGloballyPositioned { anchors[layer.id] = it.boundsInWindow() }
-                        // Tap selects; tapping the selected layer (or a double tap) opens Layer actions;
-                        // tapping the selected group opens it.
-                        .instantTaps(layer.id) { double ->
-                            val isActive = layer.id == state.activeLayer
-                            when {
-                                double -> ui.open(Popover.LayerActions, anchors[layer.id] ?: Rect.Zero)
-                                !isActive -> state.selectLayer(layer.id)
-                                layer.isGroup -> openGroup = layer.id
-                                else -> ui.toggle(Popover.LayerActions, anchors[layer.id] ?: Rect.Zero)
-                            }
-                        }
-                        .pointerInput(layer.id, shown.size) {
-                            detectDragGesturesAfterLongPress(
-                                onDragStart = { dragId = layer.id; dragDy = 0f; state.hapticTick() },
-                                onDrag = { ch, d -> ch.consume(); dragDy += d.y },
-                                onDragEnd = {
-                                    drop(state, shown, uiIndex, dragDy / pitchPx)
-                                    dragId = null; dragDy = 0f
-                                },
-                                onDragCancel = { dragId = null; dragDy = 0f },
-                            )
-                        },
-                )
+            val group = state.layers.firstOrNull { it.id == openGroup }
+            if (group != null) {
+                Row(
+                    Modifier.fillMaxWidth().height(40.dp).clickable(interactionSource = null, indication = null, role = Role.Button) { openGroup = group.parent }
+                        .padding(horizontal = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    FrescoIcon(FrescoIcons.Back, "Back to all layers", size = 16.dp)
+                    FrescoText(group.name, style = Fresco.type.secondary.copy(fontSize = 11.sp), color = Fresco.colors.text)
+                }
             }
-            if (openGroup == null) {
-                var paperAnchor by remember { mutableStateOf(Rect.Zero) }
-                PaperThumbnail(state, Modifier.onGloballyPositioned { paperAnchor = it.boundsInWindow() }) { ui.openPaperColor(paperAnchor) }
+            Column(
+                Modifier.verticalScroll(rememberScrollState()).padding(9.dp),
+                verticalArrangement = Arrangement.spacedBy(Gap),
+            ) {
+                for ((uiIndex, layer) in shown.withIndex()) {
+                    val dragging = dragId == layer.id
+                    val selected = layer.id == state.activeLayer
+                    Thumbnail(
+                        state, layer, selected,
+                        Modifier.zIndex(if (dragging) 1f else 0f).offset { IntOffset(0, if (dragging) dragDy.roundToInt() else 0) }
+                            .onGloballyPositioned { anchors[layer.id] = it.boundsInWindow() }
+                            // Tap selects; tapping the selected layer (or a double tap) opens Layer actions;
+                            // tapping the selected group opens it. In Select multiple, tap toggles the check.
+                            .instantTaps(layer.id) { double ->
+                                val isActive = layer.id == state.activeLayer
+                                when {
+                                    state.selectMultiple -> state.toggleLayerSelection(layer.id)
+                                    double -> ui.open(Popover.LayerActions, anchors[layer.id] ?: Rect.Zero)
+                                    !isActive -> state.selectLayer(layer.id)
+                                    layer.isGroup -> openGroup = layer.id
+                                    else -> ui.toggle(Popover.LayerActions, anchors[layer.id] ?: Rect.Zero)
+                                }
+                            }
+                            .pointerInput(layer.id, shown.size) {
+                                detectDragGesturesAfterLongPress(
+                                    onDragStart = { dragId = layer.id; dragDy = 0f; state.hapticTick() },
+                                    onDrag = { ch, d -> ch.consume(); dragDy += d.y },
+                                    onDragEnd = {
+                                        drop(state, shown, uiIndex, dragDy / pitchPx)
+                                        dragId = null; dragDy = 0f
+                                    },
+                                    onDragCancel = { dragId = null; dragDy = 0f },
+                                )
+                            },
+                    )
+                }
+                if (openGroup == null) {
+                    var paperAnchor by remember { mutableStateOf(Rect.Zero) }
+                    PaperThumbnail(state, Modifier.onGloballyPositioned { paperAnchor = it.boundsInWindow() }) { ui.openPaperColor(paperAnchor) }
+                }
             }
         }
+    }
+}
+
+/** Fresco's Select multiple actions, beside the strip: Group, Merge, Hide, Delete, Done. */
+@Composable
+private fun MultiSelectBar(state: EditorState, modifier: Modifier = Modifier) {
+    Column(
+        modifier.width(48.dp).frescoSurface().padding(vertical = 6.dp).testTag("layer-multi-bar"),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        IconButton(FrescoIcons.Layers, "Group selected layers", { state.groupSelection() },
+            enabled = state.selectedLayers.isNotEmpty(), size = 40.dp)
+        IconButton(FrescoIcons.MergeDown, "Merge selected layers", { state.mergeSelection() },
+            enabled = state.selectedLayers.size >= 2, size = 40.dp)
+        IconButton(FrescoIcons.EyeOff, "Hide selected layers", { state.hideSelection() },
+            enabled = state.selectedLayers.isNotEmpty(), size = 40.dp)
+        IconButton(FrescoIcons.Trash, "Delete selected layers", { state.deleteSelection() },
+            enabled = state.selectedLayers.isNotEmpty() && state.canDeleteSelection(), size = 40.dp)
+        IconButton(FrescoIcons.Check, "Done selecting", { state.endSelectMultiple() }, size = 40.dp)
     }
 }
 
@@ -145,7 +172,7 @@ private fun drop(state: EditorState, shown: List<LayerInfo>, from: Int, slots: F
         if (onto.isGroup) state.moveInto(moved.id, onto.id, state.layers.count { it.parent == onto.id })
         else state.groupWith(moved.id, onto.id)
     } else {
-        state.moveLayer(moved.id, state.layers.indexOfFirst { it.id == onto.id })
+        state.moveLayer(moved.id, onto.index)
     }
     state.hapticTick()
 }
@@ -155,8 +182,35 @@ private fun Thumbnail(state: EditorState, layer: LayerInfo, selected: Boolean, m
     Box(modifier.size(FrescoMetrics.thumb).semanticsLabel("Layer ${layer.name}"), contentAlignment = Alignment.Center) {
         LayerThumbImage(state, layer, selected, FrescoMetrics.thumb)
         if (!layer.visible) Badge(FrescoIcons.EyeOff, Modifier.align(Alignment.TopEnd).testTag("hidden-badge-${layer.id}"))
-        if (layer.hasMask) Badge(FrescoIcons.Mask, Modifier.align(Alignment.BottomEnd))
+        if (layer.kind == "Vector") {
+            Badge(FrescoIcons.VectorBrush, Modifier.align(Alignment.TopStart).testTag("vector-badge-${layer.id}"))
+        }
+        if (layer.hasMask) {
+            // Tap the mask badge to paint on the mask (tap again to go back to the pixels).
+            val editingMask = layer.id == state.activeLayer && state.editTarget == "Mask"
+            Box(
+                Modifier.align(Alignment.BottomEnd).padding(2.dp).size(16.dp).clip(CircleShape)
+                    .background(if (editingMask) Fresco.colors.accent else Fresco.colors.chrome)
+                    .semanticsLabel("Mask ${layer.name}")
+                    .clickable(interactionSource = null, indication = null, role = Role.Button) {
+                        state.selectLayer(layer.id)
+                        state.setEditTarget(!editingMask)
+                    }
+                    .testTag("mask-badge-${layer.id}"),
+                contentAlignment = Alignment.Center,
+            ) { FrescoIcon(FrescoIcons.Mask, null, size = 11.dp) }
+        }
         if (layer.clipped) Badge(FrescoIcons.ChevronDown, Modifier.align(Alignment.BottomStart))
+        if (state.selectMultiple) {
+            val checked = layer.id in state.selectedLayers
+            Box(
+                Modifier.align(Alignment.TopStart).padding(2.dp).size(17.dp).clip(CircleShape)
+                    .background(if (checked) Fresco.colors.accent else Fresco.colors.chrome.copy(alpha = 0.85f))
+                    .border(1.5.dp, Fresco.colors.iconSelected, CircleShape)
+                    .testTag("layer-check-${layer.id}"),
+                contentAlignment = Alignment.Center,
+            ) { if (checked) FrescoIcon(FrescoIcons.Check, null, size = 11.dp, tint = Color.White) }
+        }
     }
 }
 

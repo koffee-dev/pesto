@@ -99,7 +99,7 @@ fn live_stroke_under_multiply_layer_blends_and_touches_only_stroke_tiles() {
     doc.set_props(top, p).unwrap();
 
     let mut comp = Compositor::new(gpu(), size);
-    comp.set_active(0);
+    comp.set_active_index(0);
     let mut stroke = StrokeRenderer::new(gpu(), TipAtlas::empty(gpu()));
     stroke.begin(gpu(), size, DabBlend::Normal, 1.0, false);
     let dab = DabParams { pos: Vec2::new(100.0, 100.0), diameter: 30.0, angle: 0.0, roundness: 1.0, flow: 1.0, opacity_scale: 1.0, color: [0.5, 0.5, 1.0, 1.0], texture_depth: 0.0 };

@@ -9,6 +9,7 @@ import pesto.engine.Commands
 import pesto.engine.EngineApi
 import pesto.engine.EngineEvent
 import pesto.engine.LayerInfo
+import pesto.engine.MotionInfo
 import pesto.engine.props
 import pesto.platform.MemorySettingsStore
 import pesto.platform.SettingsStore
@@ -135,6 +136,10 @@ class EditorState(
     /** Paper (background layer) colour. */
     var paperColor by mutableStateOf(Hsva(0f, 0f, 1f, 1f))
         private set
+    /** Motion frames/playback/onion-skin state (null until the document has been switched to Motion). */
+    var motion by mutableStateOf<MotionInfo?>(null)
+        private set
+    val motionEnabled: Boolean get() = motion?.enabled == true
     var canUndo by mutableStateOf(false)
         private set
     var canRedo by mutableStateOf(false)
@@ -188,6 +193,11 @@ class EditorState(
                 activeLayer = e.active
                 editTarget = e.editTarget
                 selectedLayers = selectedLayers.filter { id -> e.layers.any { it.id == id } }.toSet()
+            }
+            is EngineEvent.Motion -> {
+                val framesBefore = motion?.frames
+                motion = e.info
+                if (framesBefore != e.info.frames) requestFrameThumbnails()
             }
             is EngineEvent.DocumentInfo -> if (e.background.size == 4) {
                 paperColor = hsvaOf(e.background[0], e.background[1], e.background[2], e.background[3])
@@ -269,6 +279,7 @@ class EditorState(
 
     fun endStroke() {
         strokeActive = false
+        if (motionEnabled) requestCurrentFrameThumbnail()
     }
 
     fun selectTool(t: Tool) {
@@ -284,13 +295,28 @@ class EditorState(
     fun selectFrescoTool(t: FrescoTool): Boolean {
         if (!t.built) return false
         when (t) {
-            FrescoTool.PixelBrush -> selectTool(Tool.Brush)
+            FrescoTool.PixelBrush -> {
+                selectTool(Tool.Brush)
+                // Leaving the vector brush: pixel drawing needs a pixel brush selected.
+                if (brushes.firstOrNull { it.id == brushId }?.vector == true) {
+                    brushes.firstOrNull { !it.vector && !isEraser(it) }?.let { selectBrush(it.id) }
+                }
+            }
+            FrescoTool.VectorBrush -> {
+                selectTool(Tool.Brush)
+                if (brushes.firstOrNull { it.id == brushId }?.vector != true) {
+                    brushes.firstOrNull { it.vector }?.let { selectBrush(it.id) }
+                }
+            }
             FrescoTool.Eraser -> selectTool(Tool.Eraser)
             FrescoTool.Color -> {}
             else -> frescoTool = t
         }
         return true
     }
+
+    /** The brush selected for the current tool, as the brushes panel shows it. */
+    val activeBrush: BrushInfo? get() = brushes.firstOrNull { it.id == activeBrushId }
 
     private val activeLayerInfo: LayerInfo? get() = layers.firstOrNull { it.id == activeLayer }
 
@@ -415,6 +441,8 @@ class EditorState(
 
     fun selectLayer(id: Long) = engine.command(Commands.setActiveLayer(id))
     fun addLayer() = engine.command(Commands.addLayer())
+    fun addVectorLayer() = engine.command(Commands.addVectorLayer())
+    fun convertToPixel(id: Long) = engine.command(Commands.convertToPixel(id))
     fun deleteLayer(id: Long) = engine.command(Commands.deleteLayer(id))
     fun clearLayer(id: Long) = engine.command(Commands.clearLayer(id))
     fun moveLayer(id: Long, to: Int) = engine.command(Commands.moveLayer(id, to))
@@ -484,6 +512,29 @@ class EditorState(
     fun hideSelection() { if (selectedLayers.isNotEmpty()) engine.command(Commands.setVisibleMany(selectionInOrder(), false)); endSelectMultiple() }
     fun deleteSelection() { if (selectedLayers.isNotEmpty()) engine.command(Commands.deleteMany(selectionInOrder())); endSelectMultiple() }
 
+    /** [id] and everything inside it (a group's contents). */
+    fun subtree(id: Long): Set<Long> {
+        val out = mutableSetOf(id)
+        var added = true
+        while (added) {
+            added = false
+            for (l in layers) if (l.parent in out && out.add(l.id)) added = true
+        }
+        return out
+    }
+
+    /** Whether deleting [id] (a group with its contents) leaves at least one layer behind. */
+    fun canDeleteLayer(id: Long): Boolean {
+        val doomed = subtree(id)
+        return layers.any { it.id !in doomed && !it.isGroup }
+    }
+
+    /** Whether deleting the whole multi-selection would leave at least one layer. */
+    fun canDeleteSelection(): Boolean {
+        val doomed = selectedLayers.flatMap { subtree(it) }.toSet()
+        return layers.any { it.id !in doomed && !it.isGroup }
+    }
+
     /** Haptic tick for UI snaps (layer reorder drops). */
     fun hapticTick() = haptics()
 
@@ -494,6 +545,42 @@ class EditorState(
         layer(id)?.let { engine.command(Commands.setLayerProps(id, it.props().copy(opacity = opacity.coerceIn(0f, 1f)))) }
 
     fun requestThumbnails(max: Int) = layers.forEach { engine.command(Commands.requestThumbnail(it.id, max)) }
+
+    // ---- Motion -----------------------------------------------------------------------------
+
+    /** Opens/closes Fresco's Motion bar (creates Frame 1 from the layers the first time). */
+    fun toggleMotion() {
+        if (motionEnabled) engine.command(Commands.motionDisable()) else engine.command(Commands.motionEnable())
+    }
+
+    fun addFrame() = engine.command(Commands.addFrame())
+    fun duplicateFrame() = engine.command(Commands.duplicateFrame())
+    fun deleteFrame(index: Int) = engine.command(Commands.deleteFrame(index))
+    fun selectFrame(index: Int) = engine.command(Commands.selectFrame(index))
+    fun moveFrame(from: Int, to: Int) = engine.command(Commands.moveFrame(from, to))
+    fun playPauseMotion() {
+        if (motion?.playing == true) engine.command(Commands.pauseMotion()) else engine.command(Commands.playMotion())
+    }
+
+    fun setMotionSettings(
+        fps: Int? = null,
+        playback: String? = null,
+        onionSkin: Boolean? = null,
+        onionFrames: Int? = null,
+        onionOpacity: Float? = null,
+    ) = engine.command(Commands.motionSettings(fps, playback, onionSkin, onionFrames, onionOpacity))
+
+    /** Frame thumbnails for the timeline strip (they change when the frame list changes). */
+    fun requestFrameThumbnails(max: Int = 124) {
+        val m = motion ?: return
+        m.frames.forEachIndexed { i, _ -> engine.command(Commands.requestFrameThumbnail(i, max)) }
+    }
+
+    /** Refreshes the current frame's thumbnail (after a stroke or a frame switch). */
+    fun requestCurrentFrameThumbnail() {
+        val m = motion ?: return
+        if (m.frames.isNotEmpty()) engine.command(Commands.requestFrameThumbnail(m.current, 124))
+    }
 }
 
 const val MAX_RECENT_COLORS = 18

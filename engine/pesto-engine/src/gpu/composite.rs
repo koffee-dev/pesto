@@ -20,6 +20,7 @@ use std::collections::HashSet;
 
 /// One layer as the compositor sees it (bottom to top order in the slice).
 pub struct LayerView<'a> {
+    pub id: crate::doc::LayerId,
     pub tiles: &'a TileGrid,
     pub visible: bool,
     pub opacity: f32,
@@ -125,7 +126,11 @@ const LEVELS: usize = crate::doc::layers::MAX_GROUP_DEPTH * 2 + 2;
 
 pub struct Compositor {
     canvas: UVec2,
-    active: usize,
+    /// The active layer whose pixels the live stroke is merged into (matched by id, so a filtered
+    /// or onion-skin view list still finds it).
+    active: Option<crate::doc::LayerId>,
+    /// Positional fallback for callers that do not track layer ids.
+    active_index: Option<usize>,
     below: TileGrid,
     above: TileGrid,
     texture: wgpu::Texture,
@@ -218,7 +223,8 @@ impl Compositor {
 
         Self {
             canvas,
-            active: 0,
+            active: None,
+            active_index: None,
             below: TileGrid::new(LAYER_FORMAT, canvas),
             above: TileGrid::new(LAYER_FORMAT, canvas),
             texture,
@@ -281,9 +287,19 @@ impl Compositor {
         self.all_dirty = true;
     }
 
-    pub fn set_active(&mut self, idx: usize) {
-        if idx != self.active {
-            self.active = idx;
+    pub fn set_active(&mut self, id: crate::doc::LayerId) {
+        if Some(id) != self.active || self.active_index.is_some() {
+            self.active = Some(id);
+            self.active_index = None;
+            self.all_dirty = true;
+        }
+    }
+
+    /// Positional variant (tests and tools that do not model layer ids).
+    pub fn set_active_index(&mut self, idx: usize) {
+        if Some(idx) != self.active_index || self.active.is_some() {
+            self.active_index = Some(idx);
+            self.active = None;
             self.all_dirty = true;
         }
     }
@@ -408,7 +424,12 @@ impl Compositor {
     pub fn render(&mut self, gpu: &GpuContext, layers: &[LayerView], live: &[&StrokeRenderer], live_on_mask: bool) {
         let all = TileGrid::new(LAYER_FORMAT, self.canvas);
         let full = all.canvas_rect();
-        let active = self.active.min(layers.len().saturating_sub(1));
+        let active = self
+            .active
+            .and_then(|id| layers.iter().position(|l| l.id == id))
+            .or(self.active_index)
+            .unwrap_or(0)
+            .min(layers.len().saturating_sub(1));
         let all_items = items_under(layers, None);
         // The active layer's item (a clipping group when it is a base or clipped) is composited
         // live; the items below are cached, and the items above too while they are all plain.

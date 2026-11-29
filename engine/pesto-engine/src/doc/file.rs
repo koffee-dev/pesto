@@ -135,6 +135,11 @@ pub fn save_to_temp(doc: &Document, gpu: &GpuContext, path: &Path) -> Result<Pat
             None => None,
         };
         tiles.push(LayerTiles { id: layer.id, tiles: keys.iter().map(|k| [k.x, k.y]).collect(), mask });
+        if let Some(strokes) = &layer.vector {
+            // Vector strokes are the editable data; the tile PNGs above are their raster cache.
+            zip.start_file(format!("layers/{}/vector.json", layer.id.0), deflated)?;
+            zip.write_all(&serde_json::to_vec(strokes)?)?;
+        }
     }
     let json = DocumentJson { format: FORMAT.into(), version: VERSION, premultiplied: true, structure: doc.structure(), tiles };
     zip.start_file("document.json", deflated)?;
@@ -173,7 +178,7 @@ pub fn load(gpu: &GpuContext, path: &Path) -> Result<Document, FileError> {
     let s = &json.structure;
     let mut layers = Vec::with_capacity(s.layers.len());
     for meta in &s.layers {
-        let pixels = if meta.kind == LayerKind::Pixel {
+        let pixels = if meta.kind == LayerKind::Pixel || meta.kind == LayerKind::Vector {
             let mut grid = TileGrid::new(LAYER_FORMAT, s.size);
             if let Some(lt) = json.tiles.iter().find(|t| t.id == meta.id) {
                 for &[x, y] in &lt.tiles {
@@ -199,16 +204,27 @@ pub fn load(gpu: &GpuContext, path: &Path) -> Result<Document, FileError> {
             }
             None => meta.has_mask.then(|| TileGrid::new(LAYER_FORMAT, s.size)),
         };
-        layers.push(Layer { id: meta.id, kind: meta.kind, props: meta.props.clone(), pixels, mask, parent: meta.parent });
+        let vector = if meta.has_vector {
+            match zip.by_name(&format!("layers/{}/vector.json", meta.id.0)) {
+                Ok(mut f) => {
+                    let mut data = Vec::new();
+                    f.read_to_end(&mut data)?;
+                    Some(serde_json::from_slice(&data).map_err(|e| FileError::Image(format!("vector.json: {e}")))?)
+                }
+                Err(_) => Some(Vec::new()),
+            }
+        } else {
+            None
+        };
+        layers.push(Layer { id: meta.id, kind: meta.kind, props: meta.props.clone(), pixels, mask, parent: meta.parent, vector });
     }
-    Ok(Document::from_parts(s.size, s.dpi, s.background, layers, s.active, s.next_name))
+    Ok(Document::from_parts(s.size, s.dpi, s.background, layers, s.active, s.next_name, s.motion.clone()))
 }
 
 /// The document composited over its paper colour, as straight RGBA8.
 pub fn flatten(doc: &Document, gpu: &GpuContext) -> Vec<u8> {
     let mut comp = Compositor::new(gpu, doc.size);
     let views = doc.layer_views();
-    comp.set_active(0);
     comp.render(gpu, &views, &[], false);
     let mut px = read_texture_rgba8(gpu, comp.texture(), IRect { min: IVec2::ZERO, max: doc.size.as_ivec2() });
     let bg = doc.background;

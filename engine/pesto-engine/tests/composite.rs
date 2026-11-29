@@ -36,12 +36,12 @@ fn three_layers_composite_normal_over() {
     let green = filled([0, 128, 0, 128], full);
     let blue = filled([0, 0, 255, 255], IRect::new(0, 0, 10, 10));
     let layers = [
-        LayerView { tiles: &red, visible: true, opacity: 1.0, blend: BlendMode::Normal, mask: None, clipped: false, group: false, parent: None },
-        LayerView { tiles: &green, visible: true, opacity: 1.0, blend: BlendMode::Normal, mask: None, clipped: false, group: false, parent: None },
-        LayerView { tiles: &blue, visible: true, opacity: 0.5, blend: BlendMode::Normal, mask: None, clipped: false, group: false, parent: None },
+        LayerView { id: pesto_engine::doc::LayerId(1), tiles: &red, visible: true, opacity: 1.0, blend: BlendMode::Normal, mask: None, clipped: false, group: false, parent: None },
+        LayerView { id: pesto_engine::doc::LayerId(1), tiles: &green, visible: true, opacity: 1.0, blend: BlendMode::Normal, mask: None, clipped: false, group: false, parent: None },
+        LayerView { id: pesto_engine::doc::LayerId(1), tiles: &blue, visible: true, opacity: 0.5, blend: BlendMode::Normal, mask: None, clipped: false, group: false, parent: None },
     ];
     let mut c = Compositor::new(g, UVec2::splat(W));
-    c.set_active(1);
+    c.set_active_index(1);
     c.render(g, &layers, &[], false);
     assert!(near(pixel(&c, 100, 100), [127, 128, 0, 255]), "{:?}", pixel(&c, 100, 100));
     assert!(near(pixel(&c, 5, 5), [64, 64, 128, 255]), "{:?}", pixel(&c, 5, 5));
@@ -53,9 +53,9 @@ fn hidden_layer_ignored() {
     let full = IRect::new(0, 0, W as i32, W as i32);
     let red = filled([255, 0, 0, 255], full);
     let blue = filled([0, 0, 255, 255], full);
-    let layers = [LayerView { tiles: &red, visible: true, opacity: 1.0, blend: BlendMode::Normal, mask: None, clipped: false, group: false, parent: None }, LayerView { tiles: &blue, visible: false, opacity: 1.0, blend: BlendMode::Normal, mask: None, clipped: false, group: false, parent: None }];
+    let layers = [LayerView { id: pesto_engine::doc::LayerId(1), tiles: &red, visible: true, opacity: 1.0, blend: BlendMode::Normal, mask: None, clipped: false, group: false, parent: None }, LayerView { id: pesto_engine::doc::LayerId(1), tiles: &blue, visible: false, opacity: 1.0, blend: BlendMode::Normal, mask: None, clipped: false, group: false, parent: None }];
     let mut c = Compositor::new(g, UVec2::splat(W));
-    c.set_active(0);
+    c.set_active_index(0);
     c.render(g, &layers, &[], false);
     assert_eq!(pixel(&c, 300, 300), [255, 0, 0, 255]);
 }
@@ -76,17 +76,17 @@ fn live_stroke_matches_merged_result() {
     sr.add_dabs(g, &dabs, TipRef::Round { hardness: 0.5 }, None);
 
     let mut live = Compositor::new(g, UVec2::splat(W));
-    live.set_active(1);
+    live.set_active_index(1);
     {
-        let layers = [LayerView { tiles: &base, visible: true, opacity: 1.0, blend: BlendMode::Normal, mask: None, clipped: false, group: false, parent: None }, LayerView { tiles: &active, visible: true, opacity: 0.9, blend: BlendMode::Normal, mask: None, clipped: false, group: false, parent: None }];
+        let layers = [LayerView { id: pesto_engine::doc::LayerId(1), tiles: &base, visible: true, opacity: 1.0, blend: BlendMode::Normal, mask: None, clipped: false, group: false, parent: None }, LayerView { id: pesto_engine::doc::LayerId(1), tiles: &active, visible: true, opacity: 0.9, blend: BlendMode::Normal, mask: None, clipped: false, group: false, parent: None }];
         live.render(g, &layers, &[&sr], false);
     }
     let live_px = read_texture_rgba8(g, live.texture(), full);
 
     sr.merge_into(g, &mut active);
     let mut merged = Compositor::new(g, UVec2::splat(W));
-    merged.set_active(1);
-    let layers = [LayerView { tiles: &base, visible: true, opacity: 1.0, blend: BlendMode::Normal, mask: None, clipped: false, group: false, parent: None }, LayerView { tiles: &active, visible: true, opacity: 0.9, blend: BlendMode::Normal, mask: None, clipped: false, group: false, parent: None }];
+    merged.set_active_index(1);
+    let layers = [LayerView { id: pesto_engine::doc::LayerId(1), tiles: &base, visible: true, opacity: 1.0, blend: BlendMode::Normal, mask: None, clipped: false, group: false, parent: None }, LayerView { id: pesto_engine::doc::LayerId(1), tiles: &active, visible: true, opacity: 0.9, blend: BlendMode::Normal, mask: None, clipped: false, group: false, parent: None }];
     merged.render(g, &layers, &[], false);
     let merged_px = read_texture_rgba8(g, merged.texture(), full);
     let worst = live_px.iter().zip(&merged_px).map(|(a, b)| a.abs_diff(*b)).max().unwrap();
@@ -98,9 +98,9 @@ fn only_dirty_tiles_recomputed() {
     let g = gpu();
     let full = IRect::new(0, 0, W as i32, W as i32);
     let red = filled([255, 0, 0, 255], full);
-    let layers = [LayerView { tiles: &red, visible: true, opacity: 1.0, blend: BlendMode::Normal, mask: None, clipped: false, group: false, parent: None }];
+    let layers = [LayerView { id: pesto_engine::doc::LayerId(1), tiles: &red, visible: true, opacity: 1.0, blend: BlendMode::Normal, mask: None, clipped: false, group: false, parent: None }];
     let mut c = Compositor::new(g, UVec2::splat(W));
-    c.set_active(0);
+    c.set_active_index(0);
     c.render(g, &layers, &[], false);
     assert_eq!(c.tiles_rendered_last(), 4);
     c.invalidate([pesto_engine::gpu::TileKey { x: 1, y: 0 }]);
@@ -115,9 +115,9 @@ fn view_draw_rotated_matches_golden() {
     let g = gpu();
     let red = filled([255, 0, 0, 255], IRect::new(0, 0, 256, 256));
     let blue = filled([0, 0, 200, 200], IRect::new(200, 200, 450, 300));
-    let layers = [LayerView { tiles: &red, visible: true, opacity: 1.0, blend: BlendMode::Normal, mask: None, clipped: false, group: false, parent: None }, LayerView { tiles: &blue, visible: true, opacity: 1.0, blend: BlendMode::Normal, mask: None, clipped: false, group: false, parent: None }];
+    let layers = [LayerView { id: pesto_engine::doc::LayerId(1), tiles: &red, visible: true, opacity: 1.0, blend: BlendMode::Normal, mask: None, clipped: false, group: false, parent: None }, LayerView { id: pesto_engine::doc::LayerId(1), tiles: &blue, visible: true, opacity: 1.0, blend: BlendMode::Normal, mask: None, clipped: false, group: false, parent: None }];
     let mut c = Compositor::new(g, UVec2::splat(W));
-    c.set_active(1);
+    c.set_active_index(1);
     c.render(g, &layers, &[], false);
     let viewport = UVec2::new(400, 300);
     let mut view = ViewTransform::fit(Vec2::splat(W as f32), viewport.as_vec2());

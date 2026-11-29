@@ -7,6 +7,7 @@
 pub mod dabber;
 pub mod smoothing;
 pub mod spline;
+pub mod vector;
 
 use crate::input::InputSample;
 use crate::pressure::PressureLut;

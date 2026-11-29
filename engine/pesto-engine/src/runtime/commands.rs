@@ -12,11 +12,15 @@ use std::path::PathBuf;
 pub enum LayerCommand {
     /// New pixel layer above the active one; becomes active.
     Add,
+    /// New empty vector layer above the active one; becomes active.
+    AddVector,
     Delete { id: LayerId },
     Move { id: LayerId, to: usize },
     SetProps { id: LayerId, props: LayerProps },
     SetActive { id: LayerId },
     Clear { id: LayerId },
+    /// Bakes a vector layer's stroke raster and drops its strokes (becomes a plain pixel layer).
+    ConvertToPixel { id: LayerId },
     /// Copy of the layer (pixels and properties, name + " copy") above it; becomes active.
     Duplicate { id: LayerId },
     /// Composites the layer onto the one below at its opacity, then removes it.
@@ -48,6 +52,42 @@ pub enum LayerCommand {
     Cut { id: LayerId },
     /// Pastes the clipboard layer above the active layer.
     Paste,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum MotionCommand {
+    /// Turns the Motion bar on; the first time, the current layers become Frame 1.
+    Enable,
+    /// Closes the Motion bar (frames stay in the document).
+    Disable,
+    /// New empty frame after the current one; becomes current.
+    AddFrame,
+    /// Copy of the current frame (all its layers) after it; becomes current.
+    DuplicateFrame,
+    DeleteFrame { index: usize },
+    SelectFrame { index: usize },
+    MoveFrame { from: usize, to: usize },
+    Play,
+    Pause,
+    SetSettings {
+        #[serde(default)]
+        fps: Option<u32>,
+        #[serde(default)]
+        playback: Option<crate::doc::Playback>,
+        #[serde(default)]
+        onion_skin: Option<bool>,
+        #[serde(default)]
+        onion_frames: Option<u32>,
+        #[serde(default)]
+        onion_opacity: Option<f32>,
+        #[serde(default)]
+        timeline: Option<bool>,
+    },
+    /// Answered with [`Event::Motion`].
+    RequestState,
+    /// Frame thumbnail as PNG (timeline strip); answered with [`Event::Thumbnail`] keyed by the
+    /// frame's group id.
+    RequestFrameThumbnail { index: usize, max: u32 },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -113,6 +153,8 @@ pub enum Command {
     StopRecording(PathBuf),
     /// Render and present a frame. `vsync_ns` is on the same clock as input timestamps.
     RequestFrame { vsync_ns: i64 },
+    /// Basic Motion: frames, onion skin, playback.
+    Motion(MotionCommand),
 }
 
 /// A brush as the brush panel lists it.
@@ -122,6 +164,9 @@ pub struct BrushSummary {
     pub name: String,
     pub category: String,
     pub defaults: StrokeDefaults,
+    /// True for vector brushes: the panel lists them for the Vector brushes tool, not the pixel one.
+    #[serde(default)]
+    pub vector: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -131,6 +176,25 @@ pub struct LayerInfo {
     pub props: LayerProps,
     pub has_mask: bool,
     pub parent: Option<LayerId>,
+    /// Index in the document's full layer list (stable across Motion's filtered layer list).
+    #[serde(default)]
+    pub index: usize,
+}
+
+/// Motion state for the frame strip and Motion settings popover.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct MotionInfo {
+    pub enabled: bool,
+    /// Frame group ids in timeline order.
+    pub frames: Vec<LayerId>,
+    pub current: usize,
+    pub playing: bool,
+    pub fps: u32,
+    pub playback: crate::doc::Playback,
+    pub onion_skin: bool,
+    pub onion_frames: u32,
+    pub onion_opacity: f32,
+    pub timeline: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -156,6 +220,8 @@ pub enum Event {
     Recovered { entries: usize },
     FrameStats { input_to_present_ms: f32, frame_ms: f32 },
     Error(String),
+    /// Motion state changed (or was requested).
+    Motion(MotionInfo),
 }
 
 /// Engine start-up configuration.

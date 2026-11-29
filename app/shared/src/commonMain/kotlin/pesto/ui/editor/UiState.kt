@@ -8,10 +8,10 @@ import pesto.ui.kit.PanelPositions
 import pesto.ui.kit.ToastState
 
 /** Transient popovers: at most one is open, and touching the canvas closes it. */
-enum class Popover { Brushes, BrushSettings, Color, SizeWell, FlowWell, SmoothingWell, LayerActions, AddLayer, Help, Share, DocumentSettings }
+enum class Popover { Brushes, BrushSettings, Color, SizeWell, FlowWell, SmoothingWell, LayerActions, AddLayer, FrameActions, MotionSettings, Help, Share, DocumentSettings }
 
 /** Panels docked on the right; they stay open while drawing. */
-enum class SidePanel { Layers, LayerProperties, Precision }
+enum class SidePanel { LayerProperties, Precision }
 
 /** Settings > Experimental (debug tools for device checkpoints). */
 class ExperimentalSettings {
@@ -37,6 +37,8 @@ class UiState {
     val positions = PanelPositions()
     val experimental = ExperimentalSettings()
     var settingsOpen by mutableStateOf(false)
+    /** Frame the Frame actions menu was opened from (long-press on the Motion strip). */
+    var frameMenuIndex by mutableStateOf(0)
     /** Brush settings floats beside the strip and stays open while drawing. */
     var brushSettingsOpen by mutableStateOf(false)
 

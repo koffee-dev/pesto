@@ -16,5 +16,6 @@ dist/
 docs/research/screens/*.png
 docs/research/screens/sheets/
 hs_err_pid*.log
+replay_pid*.log
 # Owner's own brushes for private builds (scripts/pack-my-brushes.ps1)
 app/androidApp/personal-assets/

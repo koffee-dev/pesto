@@ -24,7 +24,8 @@ class LayersUiTest {
     private fun layer(id: Long, name: String, visible: Boolean = true) = LayerInfo(id, "Pixel", name, visible, false, false, 1f, "Normal")
 
     /** Engine order is bottom to top. */
-    private fun layers(vararg l: LayerInfo, active: Long) = state.onEvent(EngineEvent.LayersChanged(l.toList(), active))
+    private fun layers(vararg l: LayerInfo, active: Long) =
+        state.onEvent(EngineEvent.LayersChanged(l.mapIndexed { i, x -> x.copy(index = i) }, active))
 
     private fun editor(block: DesktopComposeUiTest.() -> Unit) = runDesktopComposeUiTest(1920, 1080) {
         layers(layer(1, "Layer 1"), layer(2, "Layer 2"), layer(3, "Layer 3"), active = 3)

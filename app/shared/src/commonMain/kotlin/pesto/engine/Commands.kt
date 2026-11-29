@@ -110,6 +110,8 @@ object Commands {
 
     private fun layer(body: JsonElement) = tagged("Layer", body)
     fun addLayer() = layer(JsonPrimitive("Add"))
+    fun addVectorLayer() = layer(JsonPrimitive("AddVector"))
+    fun convertToPixel(id: Long) = layer(buildJsonObject { put("ConvertToPixel", buildJsonObject { put("id", id) }) })
     fun deleteLayer(id: Long) = layer(buildJsonObject { put("Delete", buildJsonObject { put("id", id) }) })
     fun moveLayer(id: Long, to: Int) = layer(buildJsonObject { put("Move", buildJsonObject { put("id", id); put("to", to) }) })
     fun setActiveLayer(id: Long) = layer(buildJsonObject { put("SetActive", buildJsonObject { put("id", id) }) })
@@ -157,6 +159,41 @@ object Commands {
 
     fun renameDocument(name: String) = tagged("RenameDocument", JsonPrimitive(name))
     fun importBrushes(path: String) = tagged("ImportBrushes", JsonPrimitive(path))
+
+    private fun motion(body: JsonElement) = tagged("Motion", body)
+    fun motionEnable() = motion(JsonPrimitive("Enable"))
+    fun motionDisable() = motion(JsonPrimitive("Disable"))
+    fun addFrame() = motion(JsonPrimitive("AddFrame"))
+    fun duplicateFrame() = motion(JsonPrimitive("DuplicateFrame"))
+    fun deleteFrame(index: Int) = motion(buildJsonObject { put("DeleteFrame", buildJsonObject { put("index", index) }) })
+    fun selectFrame(index: Int) = motion(buildJsonObject { put("SelectFrame", buildJsonObject { put("index", index) }) })
+    fun moveFrame(from: Int, to: Int) = motion(buildJsonObject { put("MoveFrame", buildJsonObject { put("from", from); put("to", to) }) })
+    fun playMotion() = motion(JsonPrimitive("Play"))
+    fun pauseMotion() = motion(JsonPrimitive("Pause"))
+    fun requestMotionState() = motion(JsonPrimitive("RequestState"))
+
+    /** Only the non-null settings change; the engine keeps the rest. */
+    fun motionSettings(
+        fps: Int? = null,
+        playback: String? = null,
+        onionSkin: Boolean? = null,
+        onionFrames: Int? = null,
+        onionOpacity: Float? = null,
+        timeline: Boolean? = null,
+    ) = motion(buildJsonObject {
+        put("SetSettings", buildJsonObject {
+            fps?.let { put("fps", it) }
+            playback?.let { put("playback", it) }
+            onionSkin?.let { put("onion_skin", it) }
+            onionFrames?.let { put("onion_frames", it) }
+            onionOpacity?.let { put("onion_opacity", it) }
+            timeline?.let { put("timeline", it) }
+        })
+    })
+
+    fun requestFrameThumbnail(index: Int, max: Int) = motion(buildJsonObject {
+        put("RequestFrameThumbnail", buildJsonObject { put("index", index); put("max", max) })
+    })
 
     /** "Try this brush" stroke: (x, y, pressure, timeMs) samples in pad px. */
     fun padStroke(width: Int, height: Int, samples: List<PadSample>) = tagged("PadStroke", buildJsonObject {

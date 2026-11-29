@@ -36,6 +36,8 @@ pub struct JournalEntry {
     pub structure: DocStructure,
     /// Tile contents after the action as PNG; `None` = the tile no longer exists.
     pub tiles: Vec<(LayerId, TileKey, Option<Vec<u8>>)>,
+    /// Stroke lists after the action, for vector layers that changed.
+    pub vectors: Vec<(LayerId, Option<Vec<super::vector::VectorStroke>>)>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -48,10 +50,20 @@ struct TileHeader {
 }
 
 #[derive(Serialize, Deserialize)]
+struct VectorHeader {
+    layer: LayerId,
+    /// JSON length of the layer's stroke list.
+    len: u32,
+}
+
+#[derive(Serialize, Deserialize)]
 struct EntryHeader {
     action: ActionKind,
     structure: DocStructure,
     tiles: Vec<TileHeader>,
+    /// Vector layers whose stroke lists changed (JSON blobs follow the tile PNGs).
+    #[serde(default)]
+    vectors: Vec<VectorHeader>,
 }
 
 /// A journal entry before PNG encoding (captured on the render thread, encoded by the writer).
@@ -60,11 +72,14 @@ pub struct RawEntry {
     pub structure: DocStructure,
     /// Raw RGBA tile bytes after the action; `None` = the tile no longer exists.
     pub tiles: Vec<(LayerId, TileKey, Option<Vec<u8>>)>,
+    /// Stroke lists after the action, for the vector layers that changed.
+    pub vectors: Vec<(LayerId, Option<Vec<super::vector::VectorStroke>>)>,
 }
 
 impl RawEntry {
-    /// Records the current structure and the current contents of `tiles` (one GPU round trip per layer).
-    pub fn capture(doc: &Document, gpu: &GpuContext, action: ActionKind, tiles: &[(LayerId, TileKey)]) -> Self {
+    /// Records the current structure, the current contents of `tiles` (one GPU round trip per layer)
+    /// and the stroke lists of `vector_layers`.
+    pub fn capture(doc: &Document, gpu: &GpuContext, action: ActionKind, tiles: &[(LayerId, TileKey)], vector_layers: &[LayerId]) -> Self {
         let mut out = Vec::with_capacity(tiles.len());
         let mut by_layer: Vec<(LayerId, Vec<TileKey>)> = Vec::new();
         for &(l, k) in tiles {
@@ -80,21 +95,29 @@ impl RawEntry {
             };
             out.extend(keys.into_iter().zip(data).map(|(k, b)| (layer, k, b)));
         }
-        Self { action, structure: doc.structure(), tiles: out }
+        let vectors = vector_layers.iter().filter_map(|id| doc.layer(*id).map(|l| (*id, l.vector.clone()))).collect();
+        Self { action, structure: doc.structure(), tiles: out, vectors }
     }
 }
 
 impl JournalEntry {
     pub fn capture(doc: &Document, gpu: &GpuContext, action: ActionKind, tiles: &[(LayerId, TileKey)]) -> Self {
-        Self::from_raw(RawEntry::capture(doc, gpu, action, tiles))
+        Self::from_raw(RawEntry::capture(doc, gpu, action, tiles, &[]))
     }
 
     pub fn from_raw(raw: RawEntry) -> Self {
         let tiles = raw.tiles.into_iter().map(|(l, k, b)| (l, k, b.map(|b| encode_tile_png(&b)))).collect();
-        Self { action: raw.action, structure: raw.structure, tiles }
+        Self { action: raw.action, structure: raw.structure, tiles, vectors: raw.vectors }
     }
 
     fn to_payload(&self) -> Vec<u8> {
+        let mut vector_json = Vec::new();
+        let mut vector_headers = Vec::new();
+        for (layer, strokes) in &self.vectors {
+            let json = serde_json::to_vec(strokes).expect("vector strokes serialise");
+            vector_headers.push(VectorHeader { layer: *layer, len: json.len() as u32 });
+            vector_json.extend_from_slice(&json);
+        }
         let header = EntryHeader {
             action: self.action,
             structure: self.structure.clone(),
@@ -103,9 +126,10 @@ impl JournalEntry {
                 .iter()
                 .map(|(layer, k, png)| TileHeader { layer: *layer, x: k.x, y: k.y, len: png.as_ref().map_or(0, |p| p.len() as u32) })
                 .collect(),
+            vectors: vector_headers,
         };
         let json = serde_json::to_vec(&header).expect("journal header serialises");
-        let mut payload = Vec::with_capacity(4 + json.len() + self.tiles.iter().map(|t| t.2.as_ref().map_or(0, Vec::len)).sum::<usize>());
+        let mut payload = Vec::with_capacity(4 + json.len() + self.tiles.iter().map(|t| t.2.as_ref().map_or(0, Vec::len)).sum::<usize>() + vector_json.len());
         payload.extend_from_slice(&(json.len() as u32).to_le_bytes());
         payload.extend_from_slice(&json);
         for (_, _, png) in &self.tiles {
@@ -113,6 +137,7 @@ impl JournalEntry {
                 payload.extend_from_slice(p);
             }
         }
+        payload.extend_from_slice(&vector_json);
         payload
     }
 
@@ -131,7 +156,13 @@ impl JournalEntry {
             };
             tiles.push((t.layer, TileKey { x: t.x, y: t.y }, png));
         }
-        Some(Self { action: header.action, structure: header.structure, tiles })
+        let mut vectors = Vec::with_capacity(header.vectors.len());
+        for v in header.vectors {
+            let bytes = payload.get(at..at + v.len as usize)?;
+            at += v.len as usize;
+            vectors.push((v.layer, serde_json::from_slice::<Option<Vec<super::vector::VectorStroke>>>(bytes).ok()?));
+        }
+        Some(Self { action: header.action, structure: header.structure, tiles, vectors })
     }
 
     fn apply(&self, doc: &mut Document, gpu: &GpuContext) -> Result<(), FileError> {
@@ -143,6 +174,11 @@ impl JournalEntry {
                 None => {
                     grid.remove(*key);
                 }
+            }
+        }
+        for (layer, strokes) in &self.vectors {
+            if let Some(l) = doc.layer_mut(*layer) {
+                l.vector = strokes.clone();
             }
         }
         Ok(())
