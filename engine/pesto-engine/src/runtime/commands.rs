@@ -40,6 +40,8 @@ pub enum Command {
     Save,
     ExportPng(PathBuf),
     ImportImage(Vec<u8>),
+    /// Same as `ImportImage`, reading the bytes from a file (avoids huge JSON from Kotlin).
+    ImportImageFile(PathBuf),
     /// Layer thumbnail as PNG, at most `max` px on its long side.
     RequestThumbnail { layer: LayerId, max: u32 },
     /// App went to the background: finish any stroke and save.

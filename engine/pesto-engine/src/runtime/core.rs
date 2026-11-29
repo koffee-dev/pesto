@@ -256,6 +256,10 @@ impl Core {
             Command::Save => self.save(),
             Command::ExportPng(path) => self.export_png(&path),
             Command::ImportImage(bytes) => self.import_image(&bytes),
+            Command::ImportImageFile(path) => match std::fs::read(&path) {
+                Ok(bytes) => self.import_image(&bytes),
+                Err(e) => self.error(format!("cannot read {}: {e}", path.display())),
+            },
             Command::RequestThumbnail { layer, max } => self.thumbnail(layer, max),
             Command::Background => {
                 self.commit_stroke();

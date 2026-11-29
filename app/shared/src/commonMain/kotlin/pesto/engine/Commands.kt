@@ -1,0 +1,110 @@
+package pesto.engine
+
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.add
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonArray
+
+/** Engine start-up configuration (mirrors the Rust `EngineConfig`). */
+@Serializable
+data class EngineConfig(
+    @SerialName("cache_dir") val cacheDir: String,
+    @SerialName("brushes_dir") val brushesDir: String? = null,
+    @SerialName("journal_limit_bytes") val journalLimitBytes: Long = 64L shl 20,
+) {
+    fun toJson(): String = Json.encodeToString(serializer(), this)
+}
+
+/** Layer properties as the engine stores them. */
+data class LayerProps(
+    val name: String,
+    val visible: Boolean,
+    val locked: Boolean,
+    val alphaLock: Boolean,
+    val opacity: Float,
+    val blend: String = "Normal",
+)
+
+fun LayerInfo.props() = LayerProps(name, visible, locked, alphaLock, opacity, blend)
+
+/** Builds command JSON in the engine's (serde externally tagged) encoding. */
+object Commands {
+    private fun tagged(tag: String, body: JsonElement) = buildJsonObject { put(tag, body) }.toString()
+    private fun unit(tag: String) = JsonPrimitive(tag).toString()
+    private fun floats(vararg v: Float) = buildJsonArray { v.forEach { add(it) } }
+
+    fun newDocument(width: Int, height: Int, dpi: Float, path: String) = tagged("NewDocument", buildJsonObject {
+        putJsonArray("size") { add(width); add(height) }
+        put("dpi", dpi)
+        put("path", path)
+    })
+
+    fun open(path: String) = tagged("Open", JsonPrimitive(path))
+    fun save() = unit("Save")
+    fun exportPng(path: String) = tagged("ExportPng", JsonPrimitive(path))
+    fun importImageFile(path: String) = tagged("ImportImageFile", JsonPrimitive(path))
+    fun undo() = unit("Undo")
+    fun redo() = unit("Redo")
+    fun background() = unit("Background")
+    fun foreground() = unit("Foreground")
+    fun startRecording() = unit("StartRecording")
+    fun stopRecording(path: String) = tagged("StopRecording", JsonPrimitive(path))
+
+    /** Straight RGBA, sRGB-encoded, 0..1. */
+    fun setColor(r: Float, g: Float, b: Float, a: Float) = tagged("SetColor", floats(r, g, b, a))
+
+    fun setBrush(presetId: String, sizePx: Float, flow: Float, opacity: Float, smoothing: Float) =
+        tagged("SetBrush", buildJsonObject {
+            put("preset_id", presetId)
+            put("size_px", sizePx)
+            put("flow", flow)
+            put("opacity", opacity)
+            put("smoothing", smoothing)
+        })
+
+    fun setEraser(on: Boolean) = tagged("SetEraser", JsonPrimitive(on))
+    fun setFixedPressure(p: Float) = tagged("SetFixedPressure", JsonPrimitive(p))
+
+    /** Pressure curve control points as (x, y) pairs in 0..1. */
+    fun setPressureCurve(points: List<Pair<Float, Float>>) =
+        tagged("SetPressureCurve", buildJsonArray { points.forEach { (x, y) -> add(floats(x, y)) } })
+
+    fun view(panX: Float, panY: Float, zoom: Float, rotation: Float, flipX: Boolean) = tagged("View", buildJsonObject {
+        putJsonArray("pan") { add(panX); add(panY) }
+        put("zoom", zoom)
+        put("rotation", rotation)
+        put("flip_x", flipX)
+    })
+
+    fun requestThumbnail(layer: Long, max: Int) = tagged("RequestThumbnail", buildJsonObject {
+        put("layer", layer)
+        put("max", max)
+    })
+
+    private fun layer(body: JsonElement) = tagged("Layer", body)
+    fun addLayer() = layer(JsonPrimitive("Add"))
+    fun deleteLayer(id: Long) = layer(buildJsonObject { put("Delete", buildJsonObject { put("id", id) }) })
+    fun moveLayer(id: Long, to: Int) = layer(buildJsonObject { put("Move", buildJsonObject { put("id", id); put("to", to) }) })
+    fun setActiveLayer(id: Long) = layer(buildJsonObject { put("SetActive", buildJsonObject { put("id", id) }) })
+    fun clearLayer(id: Long) = layer(buildJsonObject { put("Clear", buildJsonObject { put("id", id) }) })
+
+    fun setLayerProps(id: Long, p: LayerProps) = layer(buildJsonObject {
+        put("SetProps", buildJsonObject {
+            put("id", id)
+            put("props", buildJsonObject {
+                put("name", p.name)
+                put("visible", p.visible)
+                put("locked", p.locked)
+                put("alpha_lock", p.alphaLock)
+                put("opacity", p.opacity)
+                put("blend", p.blend)
+            })
+        })
+    })
+}

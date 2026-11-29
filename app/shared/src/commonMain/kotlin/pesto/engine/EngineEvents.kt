@@ -1,0 +1,99 @@
+package pesto.engine
+
+import kotlinx.serialization.json.Json
+
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.boolean
+import kotlinx.serialization.json.float
+import kotlinx.serialization.json.int
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.long
+
+data class LayerInfo(
+    val id: Long,
+    val kind: String,
+    val name: String,
+    val visible: Boolean,
+    val locked: Boolean,
+    val alphaLock: Boolean,
+    val opacity: Float,
+    val blend: String,
+)
+
+sealed interface EngineEvent {
+    data class DocumentOpened(val width: Int, val height: Int, val dpi: Float, val path: String) : EngineEvent
+    data class LayersChanged(val layers: List<LayerInfo>, val active: Long) : EngineEvent
+    class Thumbnail(val layer: Long, val png: ByteArray) : EngineEvent
+    data class UndoState(val canUndo: Boolean, val canRedo: Boolean) : EngineEvent
+    /** [reason] is "Hidden", "Locked" or "NotPixel". */
+    data class StrokeRejected(val reason: String) : EngineEvent
+    data class Saved(val path: String) : EngineEvent
+    data class Exported(val path: String) : EngineEvent
+    data class Recovered(val entries: Int) : EngineEvent
+    data class FrameStats(val inputToPresentMs: Float, val frameMs: Float) : EngineEvent
+    data class Error(val message: String) : EngineEvent
+}
+
+/** Parses the engine's event JSON (serde's externally tagged enum encoding). */
+object EngineEvents {
+    private val json = Json { ignoreUnknownKeys = true }
+
+    fun parse(text: String): List<EngineEvent> =
+        json.parseToJsonElement(text).jsonArray.mapNotNull(::parseOne)
+
+    private fun JsonElement.str(key: String) = jsonObject.getValue(key).jsonPrimitive.content
+
+    fun layerInfo(e: JsonElement): LayerInfo {
+        val o = e.jsonObject
+        val props = o.getValue("props").jsonObject
+        return LayerInfo(
+            id = o.getValue("id").jsonPrimitive.long,
+            kind = o.getValue("kind").jsonPrimitive.content,
+            name = props.getValue("name").jsonPrimitive.content,
+            visible = props.getValue("visible").jsonPrimitive.boolean,
+            locked = props.getValue("locked").jsonPrimitive.boolean,
+            alphaLock = props.getValue("alpha_lock").jsonPrimitive.boolean,
+            opacity = props.getValue("opacity").jsonPrimitive.float,
+            blend = props.getValue("blend").jsonPrimitive.content,
+        )
+    }
+
+    private fun parseOne(e: JsonElement): EngineEvent? {
+        if (e is JsonPrimitive) return null
+        val (tag, body) = (e as JsonObject).entries.single()
+        return when (tag) {
+            "DocumentOpened" -> {
+                val size = body.jsonObject.getValue("size").jsonArray
+                EngineEvent.DocumentOpened(size[0].jsonPrimitive.int, size[1].jsonPrimitive.int,
+                    body.jsonObject.getValue("dpi").jsonPrimitive.float, body.str("path"))
+            }
+            "LayersChanged" -> EngineEvent.LayersChanged(
+                body.jsonObject.getValue("layers").jsonArray.map(::layerInfo),
+                body.jsonObject.getValue("active").jsonPrimitive.long,
+            )
+            "Thumbnail" -> EngineEvent.Thumbnail(
+                body.jsonObject.getValue("layer").jsonPrimitive.long,
+                body.jsonObject.getValue("png").jsonArray.map { it.jsonPrimitive.int.toByte() }.toByteArray(),
+            )
+            "UndoState" -> EngineEvent.UndoState(
+                body.jsonObject.getValue("can_undo").jsonPrimitive.boolean,
+                body.jsonObject.getValue("can_redo").jsonPrimitive.boolean,
+            )
+            "StrokeRejected" -> EngineEvent.StrokeRejected(body.str("reason"))
+            "Saved" -> EngineEvent.Saved(body.str("path"))
+            "Exported" -> EngineEvent.Exported(body.str("path"))
+            "Recovered" -> EngineEvent.Recovered(body.jsonObject.getValue("entries").jsonPrimitive.int)
+            "FrameStats" -> EngineEvent.FrameStats(
+                body.jsonObject.getValue("input_to_present_ms").jsonPrimitive.float,
+                body.jsonObject.getValue("frame_ms").jsonPrimitive.float,
+            )
+            "Error" -> EngineEvent.Error((body as JsonPrimitive).content)
+            else -> null
+        }
+    }
+
+}
