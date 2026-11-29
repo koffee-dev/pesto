@@ -11,6 +11,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
@@ -100,19 +101,27 @@ private fun FrameThumb(state: EditorState, index: Int, selected: Boolean, modifi
             .border(if (selected) 2.dp else 1.dp, if (selected) c.accent else c.panelBorder, RoundedCornerShape(2.dp)),
         contentAlignment = Alignment.Center,
     ) {
-        Canvas(Modifier.matchParentSize()) {
-            val cell = 6.dp.toPx()
-            var y = 0
-            while (y * cell < size.height) {
-                var x = y % 2
-                while (x * cell < size.width) {
-                    drawRect(Color(0xFFEFEFEF), Offset(x * cell, y * cell), Size(cell, cell))
-                    x += 2
+        // The checker is content, not chrome: keep it inside the border and clip it to the tile's
+        // rounded corners, so no check squares paint over the frame's edge.
+        Box(
+            Modifier.matchParentSize()
+                .padding(if (selected) 2.dp else 1.dp)
+                .clip(RoundedCornerShape(1.dp)),
+        ) {
+            Canvas(Modifier.matchParentSize()) {
+                val cell = 6.dp.toPx()
+                var y = 0
+                while (y * cell < size.height) {
+                    var x = y % 2
+                    while (x * cell < size.width) {
+                        drawRect(Color(0xFFEFEFEF), Offset(x * cell, y * cell), Size(cell, cell))
+                        x += 2
+                    }
+                    y++
                 }
-                y++
             }
+            if (bitmap != null) Image(bitmap, null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
         }
-        if (bitmap != null) Image(bitmap, null, Modifier.fillMaxSize().padding(1.dp), contentScale = ContentScale.Fit)
     }
 }
 
