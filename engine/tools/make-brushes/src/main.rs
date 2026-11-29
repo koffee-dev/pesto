@@ -123,7 +123,6 @@ fn images() -> BTreeMap<&'static str, Vec<u8>> {
         let fibres = fbm(&coarse, u * 1.0, v * 16.0);
         0.5 + (tooth - 0.5) * 1.6 + (fibres - 0.5) * 0.4
     }));
-    m.insert("grains/coarse.png", image(|u, v| 0.5 + (fbm(&coarse, u * 3.0, v * 3.0) - 0.5) * 2.0));
     m
 }
 
@@ -135,8 +134,10 @@ fn defaults(size_px: f32, flow: f32, smoothing: f32) -> StrokeDefaults {
     StrokeDefaults { size_px, flow, opacity: 1.0, smoothing }
 }
 
+/// Grain applied to the whole stroke (Photoshop "Texture Each Tip" off): overlapping dabs never
+/// fill it in, so pencils stay grainy at full pressure.
 fn texture(grain: &str, scale: f32, depth: f32, mode: TextureMode) -> Option<Texture> {
-    Some(Texture { grain: grain.into(), scale, depth, mode, ..Default::default() })
+    Some(Texture { grain: grain.into(), scale, depth, mode, each_tip: false, ..Default::default() })
 }
 
 fn presets() -> Vec<BrushPreset> {
@@ -199,7 +200,7 @@ fn presets() -> Vec<BrushPreset> {
             scatter: Some(Scatter { amount: 0.05, both_axes: true, count: 1, count_jitter: Jitter::default() }),
             size_pressure_range: Some((0.5, 1.0)),
             flow_pressure_range: Some((0.2, 1.0)),
-            texture: texture("grains/coarse.png", 0.7, 0.5, TextureMode::Subtract),
+            texture: texture("grains/paper.png", 1.2, 0.5, TextureMode::Subtract),
             defaults: defaults(22.0, 0.85, 20.0),
             ..base("pesto.dry.charcoal", "Charcoal", "Dry Media")
         },

@@ -51,3 +51,18 @@ fn replay_golden_sketch() {
     let px = replay_to_rgba(&r, None).unwrap();
     assert_golden("sketch", 320, 200, &px, 2);
 }
+
+/// Some pens report pressure 0 on the lift-off event; that must not taper the stroke's end.
+#[test]
+fn zero_pressure_lift_event_does_not_taper_the_end() {
+    let render = |up_pressure: f32| {
+        let mut r = Recording::new(UVec2::new(200, 80));
+        r.push(Command::SetBrush { preset_id: "pesto.builtin.round".into(), size_px: 16.0, flow: 1.0, opacity: 1.0, smoothing: 30.0 });
+        let s = |i: i64, p: f32| InputSample { pos: Vec2::new(20.0 + i as f32 * 8.0, 40.0), pressure: p, tilt: 0.0, orientation: 0.0, time_ns: i * 8_000_000 };
+        r.push(Command::Stroke { phase: StrokePhase::Down, tool: ToolKind::Stylus, samples: vec![s(0, 0.8)], predicted: vec![] });
+        r.push(Command::Stroke { phase: StrokePhase::Move, tool: ToolKind::Stylus, samples: (1..20).map(|i| s(i, 0.8)).collect(), predicted: vec![] });
+        r.push(Command::Stroke { phase: StrokePhase::Up, tool: ToolKind::Stylus, samples: vec![s(20, up_pressure)], predicted: vec![] });
+        replay_to_rgba(&r, None).unwrap()
+    };
+    assert_eq!(render(0.0), render(0.8));
+}

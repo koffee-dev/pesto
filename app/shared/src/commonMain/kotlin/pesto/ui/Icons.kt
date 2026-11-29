@@ -17,7 +17,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
 /** Simple line icons drawn on a 24-unit grid (placeholders until the Fresco UI project's icon set). */
-enum class Glyph { Home, Undo, Redo, Brush, Eraser, Plus, Eye, EyeOff, Lock, AlphaLock, Trash, Gear, Clear, Up, Down }
+enum class Glyph { Home, Undo, Redo, Brush, Eraser, Plus, Eye, EyeOff, Lock, AlphaLock, Trash, Gear, More, Clear, Up, Down }
 
 @Composable
 fun Icon(glyph: Glyph, tint: Color = PestoColors.Icon, size: Dp = 22.dp, modifier: Modifier = Modifier) {
@@ -86,6 +86,7 @@ private fun DrawScope.drawGlyph(g: Glyph, c: Color) {
             drawCircle(c, 3.5f * u, p(12f, 12f), style = line)
             drawCircle(c, 8f * u, p(12f, 12f), style = line)
         }
+        Glyph.More -> for (x in listOf(6f, 12f, 18f)) drawCircle(c, 1.6f * u, p(x, 12f))
         Glyph.Clear -> {
             drawLine(c, p(6f, 6f), p(18f, 18f), strokeWidth = line.width, cap = StrokeCap.Round)
             drawLine(c, p(18f, 6f), p(6f, 18f), strokeWidth = line.width, cap = StrokeCap.Round)

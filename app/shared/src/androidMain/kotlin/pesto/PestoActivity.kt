@@ -51,6 +51,7 @@ open class PestoActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (isEmulator()) android.system.Os.setenv("WGPU_BACKEND", "gl", false)
         engine = NativeEngine(EngineConfig(cacheDir = File(cacheDir, "engine").path, brushesDir = installBrushes().path))
         val model = AppModel(engine)
         val store = DocumentStore(File(filesDir, "documents"))
@@ -69,6 +70,10 @@ open class PestoActivity : ComponentActivity() {
             )
         }
     }
+
+    /** Emulators only have a software Vulkan that cannot present; use GLES there. */
+    private fun isEmulator() = android.os.Build.HARDWARE.let { it == "ranchu" || it == "goldfish" } ||
+        android.os.Build.FINGERPRINT.contains("generic")
 
     override fun onPause() {
         super.onPause()

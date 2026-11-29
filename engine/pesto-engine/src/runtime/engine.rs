@@ -46,10 +46,13 @@ impl Engine {
                 let gpu = match pollster::block_on(GpuContext::headless()) {
                     Ok(g) => Arc::new(g),
                     Err(e) => {
+                        log::error!("GPU unavailable: {e}");
                         let _ = etx.send(Event::Error(format!("GPU unavailable: {e}")));
                         return;
                     }
                 };
+                let info = gpu.adapter.get_info();
+                log::info!("GPU: {} ({:?}, {:?})", info.name, info.backend, info.device_type);
                 let mut core = Core::new(gpu, config);
                 run(&mut core, rx, &etx, frame_for_thread);
             })
@@ -123,8 +126,12 @@ fn run(core: &mut Core, rx: Receiver<Msg>, events: &Sender<Event>, frame: Arc<Mu
                 Msg::Cmd(c) => core.handle(c),
                 Msg::Attach(SurfaceTarget::Offscreen { size }) => core.attach_offscreen(size, frame.clone()),
                 Msg::Attach(SurfaceTarget::Window { create, size }) => match create(&core.gpu().instance) {
-                    Ok(surface) => core.attach_surface(surface, size),
+                    Ok(surface) => {
+                        log::info!("window surface attached ({}x{})", size.x, size.y);
+                        core.attach_surface(surface, size)
+                    }
                     Err(e) => {
+                        log::error!("surface: {e}");
                         let _ = events.send(Event::Error(format!("surface: {e}")));
                     }
                 },
@@ -139,6 +146,9 @@ fn run(core: &mut Core, rx: Receiver<Msg>, events: &Sender<Event>, frame: Arc<Mu
             }
         }
         for e in core.take_events() {
+            if let Event::Error(msg) = &e {
+                log::error!("{msg}");
+            }
             let _ = events.send(e);
         }
     }

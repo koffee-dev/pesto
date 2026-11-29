@@ -3,15 +3,36 @@
 // exceeds its opacity and soft low-flow brushes still reach it.
 
 struct M {
-    mode: u32,        // 0 normal, 1 multiply, 2 erase
+    mode: u32,          // 0 normal, 1 multiply, 2 erase
     alpha_lock: u32,
     opacity: f32,
-    _pad: f32,
+    grain_enabled: u32, // stroke-level texture ("texture each tip" off)
+    tile_origin: vec2<f32>,
+    grain_index: u32,
+    grain_mode: u32,    // 0 multiply, 1 subtract, 2 height
+    grain_scale: f32,
+    brightness: f32,
+    contrast: f32,
+    depth: f32,
 };
 
 @group(0) @binding(0) var<uniform> U: M;
 @group(0) @binding(1) var layer: texture_2d<f32>;
 @group(0) @binding(2) var stroke: texture_2d<f32>;
+@group(0) @binding(3) var grains: texture_2d_array<f32>;
+@group(0) @binding(4) var samp_repeat: sampler;
+
+fn textured(a: f32, canvas: vec2<f32>) -> f32 {
+    let gsize = f32(textureDimensions(grains).x);
+    var g = textureSampleLevel(grains, samp_repeat, canvas / (gsize * U.grain_scale), U.grain_index, 0.0).r;
+    g = clamp((g - 0.5) * (1.0 + U.contrast) + 0.5 + U.brightness, 0.0, 1.0);
+    if (U.grain_mode == 0u) {
+        return a * mix(1.0, g, U.depth);
+    } else if (U.grain_mode == 1u) {
+        return max(a - (1.0 - g) * U.depth, 0.0);
+    }
+    return a * smoothstep(g - U.depth, g + 1e-4, a);
+}
 
 @vertex
 fn vs(@builtin(vertex_index) vi: u32) -> @builtin(position) vec4<f32> {
@@ -26,7 +47,10 @@ fn fs(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
     let l = textureLoad(layer, ip, 0);
     // Stroke buffer stores (average colour, transmittance); convert to premultiplied.
     let st = textureLoad(stroke, ip, 0);
-    let sa = 1.0 - st.a;
+    var sa = 1.0 - st.a;
+    if (U.grain_enabled == 1u) {
+        sa = textured(sa, U.tile_origin + p.xy);
+    }
     let s = vec4(st.rgb * sa, sa) * U.opacity;
     var o: vec4<f32>;
     if (U.mode == 0u) {

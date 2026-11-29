@@ -27,6 +27,9 @@ use std::time::Instant;
 pub const UNDO_BUDGET_BYTES: usize = 512 << 20;
 /// Colour around the canvas (premultiplied). Restyled in the Fresco UI project.
 pub const CANVAS_SURROUND: [f32; 4] = [0.18, 0.18, 0.19, 1.0];
+/// Swapchain frames in flight. 1 stalls acquisition on some drivers (seen on the emulator);
+/// whether 1 is safe on the MovinkPad's Mali GPU is a device check.
+const SURFACE_FRAME_LATENCY: u32 = 2;
 /// Journal size estimate per entry beyond its tile bytes.
 const JOURNAL_ENTRY_OVERHEAD: u64 = 1024;
 
@@ -51,6 +54,8 @@ struct ActiveStroke {
     preset: crate::brush::BrushPreset,
     params: StrokeParams,
     seed: u64,
+    /// Pressure of the latest real sample.
+    last_pressure: f32,
 }
 
 struct DocState {
@@ -172,19 +177,22 @@ impl Core {
         let caps = surface.get_capabilities(&self.gpu.adapter);
         // Prefer a non-sRGB format: canvas values are already sRGB-encoded.
         let format = caps.formats.iter().copied().find(|f| !f.is_srgb()).unwrap_or(caps.formats[0]);
-        let present_mode = if caps.present_modes.contains(&wgpu::PresentMode::Mailbox) { wgpu::PresentMode::Mailbox } else { wgpu::PresentMode::Fifo };
+        // Fifo is what Android swapchains support natively; latency comes from rendering right
+        // after input and from prediction, not from the present mode.
+        let present_mode = wgpu::PresentMode::Fifo;
         let config = wgpu::SurfaceConfiguration {
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
             format,
             width: size.x,
             height: size.y,
             present_mode,
-            desired_maximum_frame_latency: 1,
+            desired_maximum_frame_latency: SURFACE_FRAME_LATENCY,
             alpha_mode: caps.alpha_modes[0],
             view_formats: vec![format.remove_srgb_suffix()],
             color_space: wgpu::SurfaceColorSpace::Auto,
         };
         surface.configure(&self.gpu.device, &config);
+        log::info!("surface configured: {:?} {:?} {}x{}", config.format, config.present_mode, config.width, config.height);
         self.target = Some(Target::Surface { surface, config });
         self.fit_view_if_default();
     }
@@ -524,6 +532,9 @@ impl Core {
     // ---- strokes -------------------------------------------------------------------------
 
     fn stroke(&mut self, phase: StrokePhase, tool: ToolKind, samples: &[InputSample], predicted: Vec<InputSample>) {
+        if phase != StrokePhase::Move {
+            log::debug!("stroke {phase:?} {tool:?} first={:?}", samples.first().map(|s| s.pos));
+        }
         if let Some(t) = samples.last() {
             self.newest_input_ns = self.newest_input_ns.max(t.time_ns);
         }
@@ -544,7 +555,11 @@ impl Core {
             }
             StrokePhase::Up => {
                 if !self.rejected {
-                    self.add_samples(samples, Vec::new());
+                    // The lift-off event's pressure is unreliable (often 0); the natural end taper
+                    // comes from the samples before it.
+                    let last = self.stroke.as_ref().map_or(0.0, |s| s.last_pressure);
+                    let lifted: Vec<InputSample> = samples.iter().map(|s| InputSample { pressure: last, ..*s }).collect();
+                    self.add_samples(&lifted, Vec::new());
                     self.commit_stroke();
                 }
                 self.rejected = false;
@@ -590,7 +605,15 @@ impl Core {
             },
         };
         let texture = preset.texture.as_ref().and_then(|t| {
-            atlas.grain_index(&t.grain).map(|index| TextureRef { index, scale: t.scale, brightness: t.brightness, contrast: t.contrast, mode: t.mode })
+            atlas.grain_index(&t.grain).map(|index| TextureRef {
+                index,
+                scale: t.scale,
+                brightness: t.brightness,
+                contrast: t.contrast,
+                mode: t.mode,
+                each_tip: t.each_tip,
+                depth: t.depth,
+            })
         });
         self.renderer.begin(&self.gpu, d.doc.size, mode, self.brush.opacity, alpha_lock);
         self.stroke = Some(ActiveStroke {
@@ -603,6 +626,7 @@ impl Core {
             preset,
             params,
             seed,
+            last_pressure: 0.0,
         });
         true
     }
@@ -611,6 +635,7 @@ impl Core {
         let Some(s) = &mut self.stroke else { return };
         let mut dabs: Vec<DabParams> = Vec::new();
         for sample in samples {
+            s.last_pressure = sample.pressure;
             for p in s.builder.push(*sample) {
                 dabs.extend(s.dynamics.eval(&p));
             }
@@ -632,6 +657,7 @@ impl Core {
         let Some(d) = &mut self.doc else { return self.renderer.cancel() };
         let Some(grid) = d.doc.layer_mut(s.layer).and_then(|l| l.pixels.as_mut()) else { return self.renderer.cancel() };
         let touched: Vec<TileKey> = self.renderer.touched_tiles().into_iter().collect();
+        log::debug!("stroke committed on {:?}: {} tiles", s.layer, touched.len());
         if touched.is_empty() {
             return;
         }
@@ -696,7 +722,8 @@ impl Core {
             Target::Surface { surface, config } => {
                 let tex = match surface.get_current_texture() {
                     wgpu::CurrentSurfaceTexture::Success(t) | wgpu::CurrentSurfaceTexture::Suboptimal(t) => t,
-                    _ => {
+                    other => {
+                        log::warn!("no surface texture: {}", match other { wgpu::CurrentSurfaceTexture::Timeout => "timeout", _ => "lost/outdated/occluded" });
                         surface.configure(&gpu.device, config);
                         return;
                     }

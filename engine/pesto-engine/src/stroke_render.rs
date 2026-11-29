@@ -8,7 +8,7 @@
 use crate::brush::{DabBlend, DabParams, TextureMode};
 use crate::geom::IRect;
 use crate::gpu::dab_pipeline::{DabInstance, DabPipeline, DabUniforms, MAX_DABS_PER_PASS};
-use crate::gpu::merge_pipeline::{MergeMode, MergePipeline};
+use crate::gpu::merge_pipeline::{MergeMode, MergePipeline, MergeTexture};
 use crate::gpu::{GpuContext, TileGrid, TileKey, TILE};
 use glam::{IVec2, UVec2};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -41,6 +41,10 @@ pub struct TextureRef {
     pub brightness: f32,
     pub contrast: f32,
     pub mode: TextureMode,
+    /// True: grain modulates every dab (with each dab's depth). False: grain is applied once to the
+    /// accumulated stroke at merge time with `depth`, so overlapping dabs never fill it in.
+    pub each_tip: bool,
+    pub depth: f32,
 }
 
 /// Bitmap tips (mipmapped) and grain textures as GPU texture arrays.
@@ -64,7 +68,8 @@ fn downsample(img: &[u8], size: u32) -> Vec<u8> {
 }
 
 fn upload_array(gpu: &GpuContext, images: &[GrayImage], mips: bool, label: &str) -> wgpu::TextureView {
-    let layers = images.len().max(1) as u32;
+    // At least 2 layers: GLES treats a 1-layer array texture as a plain 2D texture.
+    let layers = images.len().max(2) as u32;
     let mip_count = if mips { ATLAS_SIZE.ilog2() + 1 } else { 1 };
     let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
         label: Some(label),
@@ -147,6 +152,7 @@ pub struct StrokeRenderer {
     mode: DabBlend,
     opacity: f32,
     alpha_lock: bool,
+    stroke_texture: Option<TextureRef>,
     scratch: wgpu::Texture,
     scratch_view: wgpu::TextureView,
 }
@@ -206,6 +212,7 @@ impl StrokeRenderer {
             mode: DabBlend::Normal,
             opacity: 1.0,
             alpha_lock: false,
+            stroke_texture: None,
             scratch,
             scratch_view,
         }
@@ -226,6 +233,12 @@ impl StrokeRenderer {
         self.mode = mode;
         self.opacity = opacity.clamp(0.0, 1.0);
         self.alpha_lock = alpha_lock;
+        self.stroke_texture = None;
+    }
+
+    /// Grain for the merge pass, when the brush textures the whole stroke.
+    pub fn merge_texture(&self, key: TileKey) -> Option<MergeTexture<'_>> {
+        self.stroke_texture.map(|texture| MergeTexture { grains: &self.atlas.grains, texture, tile_origin: key.origin() })
     }
 
     pub fn mode(&self) -> DabBlend {
@@ -280,7 +293,11 @@ impl StrokeRenderer {
                 (1, index, 1.0, if flip_x { -1.0 } else { 1.0 }, if flip_y { -1.0 } else { 1.0 })
             }
         };
-        let tex = texture.unwrap_or(TextureRef { index: 0, scale: 1.0, brightness: 0.0, contrast: 0.0, mode: TextureMode::Multiply });
+        if let Some(t) = texture.filter(|t| !t.each_tip) {
+            self.stroke_texture = Some(t);
+        }
+        let texture = texture.filter(|t| t.each_tip);
+        let tex = texture.unwrap_or(TextureRef { index: 0, scale: 1.0, brightness: 0.0, contrast: 0.0, mode: TextureMode::Multiply, each_tip: true, depth: 0.0 });
         let base = DabUniforms {
             tip_kind,
             tip_index,
@@ -380,7 +397,8 @@ impl StrokeRenderer {
                 self.scratch.as_image_copy(),
                 wgpu::Extent3d { width: TILE, height: TILE, depth_or_array_layers: 1 },
             );
-            self.merge.encode(gpu, &mut enc, &self.scratch_view, stroke_view, &layer_tile.view, merge_mode(self.mode), self.opacity, self.alpha_lock);
+            let tex = self.merge_texture(key);
+            self.merge.encode(gpu, &mut enc, &self.scratch_view, stroke_view, &layer_tile.view, merge_mode(self.mode), self.opacity, self.alpha_lock, tex);
         }
         gpu.queue.submit([enc.finish()]);
         self.cancel();

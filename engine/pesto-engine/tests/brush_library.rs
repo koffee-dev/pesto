@@ -106,7 +106,8 @@ fn brush_sheet() {
         r.push(Command::SetBrush { preset_id: id.to_string(), size_px: d.size_px.min(40.0), flow: d.flow, opacity: d.opacity, smoothing: d.smoothing });
         r.push(Command::SetColor([0.1, 0.1, 0.12, 1.0]));
         r.push(Command::SetEraser(erasing));
-        line(&mut r, y, |t| (t * std::f32::consts::PI).sin());
+        // Left half: pressure ramp. Right half: full pressure (mouse-like).
+        line(&mut r, y, |t| if t < 0.5 { (t * 2.0 * std::f32::consts::FRAC_PI_2).sin() } else { 1.0 });
     }
     let px = replay_to_rgba(&r, Some(&brushes_dir())).unwrap();
     let out = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../target/brush-sheet.png");

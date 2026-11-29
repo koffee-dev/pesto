@@ -148,7 +148,7 @@ fn golden_textured_pencil_stroke() {
             DabParams { color: [0.15, 0.15, 0.2, 1.0], texture_depth: 1.0, ..dab(20.0 + t * 216.0, 64.0 + (t * 6.0).sin() * 30.0, 14.0 * (0.4 + t * 0.6), 0.6) }
         })
         .collect();
-    let tex = TextureRef { index: 0, scale: 0.5, brightness: 0.0, contrast: 0.3, mode: TextureMode::Subtract };
+    let tex = TextureRef { index: 0, scale: 0.5, brightness: 0.0, contrast: 0.3, mode: TextureMode::Subtract, each_tip: true, depth: 1.0 };
     paint(&mut r, DabBlend::Normal, 1.0, false, &dabs, TipRef::Round { hardness: 0.8 }, Some(tex));
     let px = r.layer.read_rgba8(g, IRect::new(0, 0, 256, 128));
     assert_golden("textured_pencil", 256, 128, &px, 2);
@@ -162,4 +162,20 @@ fn low_flow_white_reaches_full_color() {
     paint(&mut r, DabBlend::Normal, 1.0, false, &dabs, TipRef::Round { hardness: 0.0 }, None);
     let px = r.layer.read_rgba8(gpu(), IRect::new(100, 100, 101, 101));
     assert!(px.iter().all(|&c| c >= 254), "{px:?}");
+}
+
+#[test]
+fn stroke_level_texture_keeps_grain_at_full_flow() {
+    // Texture applied to the whole stroke (Photoshop "Texture Each Tip" off): heavy overlap at
+    // full flow must still show the grain instead of filling in solid.
+    let g = gpu();
+    let grain = pesto_engine::test_support::noise_grain(256, 7);
+    let atlas = TipAtlas::new(g, &[], &[("noise".into(), grain)]);
+    let mut r = Run { renderer: StrokeRenderer::new(g, atlas), layer: TileGrid::new(wgpu::TextureFormat::Rgba8Unorm, UVec2::new(256, 128)) };
+    let dabs: Vec<_> = (0..400).map(|i| DabParams { texture_depth: 0.8, ..dab(20.0 + i as f32 * 0.55, 64.0, 24.0, 1.0) }).collect();
+    let tex = TextureRef { index: 0, scale: 0.25, brightness: 0.0, contrast: 0.5, mode: TextureMode::Subtract, each_tip: false, depth: 0.8 };
+    paint(&mut r, DabBlend::Normal, 1.0, false, &dabs, TipRef::Round { hardness: 1.0 }, Some(tex));
+    let row: Vec<u8> = (60..200).map(|x| alpha_at(&r, x, 64)).collect();
+    let (lo, hi) = (*row.iter().min().unwrap(), *row.iter().max().unwrap());
+    assert!(hi > 200 && lo < 150, "grain filled in: alpha {lo}..{hi}");
 }

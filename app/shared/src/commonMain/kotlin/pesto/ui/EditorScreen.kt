@@ -172,7 +172,7 @@ private fun RightTaskbar(state: EditorState, optionsOpen: Boolean, toggleOptions
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         IconButton(Glyph.Plus, state::addLayer)
-        IconButton(Glyph.Gear, toggleOptions, selected = optionsOpen)
+        IconButton(Glyph.More, toggleOptions, selected = optionsOpen)
         LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             // Top layer first, like Fresco's layer stack.
             items(state.layers.reversed(), key = { it.id }) { layer -> LayerThumb(state, layer) }

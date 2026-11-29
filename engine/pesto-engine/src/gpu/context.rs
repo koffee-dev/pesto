@@ -24,7 +24,9 @@ pub fn backends() -> wgpu::Backends {
 
 pub fn new_instance() -> wgpu::Instance {
     let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
-    desc.backends = backends();
+    // `WGPU_BACKEND` (e.g. "gl") overrides the choice; the Android app sets it on emulators, whose
+    // software Vulkan cannot present to a window.
+    desc.backends = wgpu::Backends::from_env().unwrap_or_else(backends);
     wgpu::Instance::new(desc)
 }
 

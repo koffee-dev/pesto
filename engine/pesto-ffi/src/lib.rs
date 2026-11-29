@@ -103,6 +103,11 @@ pub extern "system" fn Java_pesto_engine_PestoNative_version(env: JNIEnv, _class
 #[no_mangle]
 pub extern "system" fn Java_pesto_engine_PestoNative_create(mut env: JNIEnv, _class: JClass, config_json: JString) -> jlong {
     guard(&mut env, 0, |env| {
+        #[cfg(target_os = "android")]
+        android_logger::init_once(android_logger::Config::default()
+                .with_tag("pesto")
+                .with_max_level(log::LevelFilter::Debug)
+                .with_filter(android_logger::FilterBuilder::new().parse("info,pesto_engine=debug").build()));
         let json: String = env.get_string(&config_json).map(Into::into).unwrap_or_default();
         let config: EngineConfig = serde_json::from_str(&json).unwrap_or_default();
         let n = NativeEngine {
