@@ -6,3 +6,6 @@ local.properties
 engine/target/
 .kotlin/
 .claude/settings.local.json
+
+app/androidApp/src/main/jniLibs/
+.superpowers/

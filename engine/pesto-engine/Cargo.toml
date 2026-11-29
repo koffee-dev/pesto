@@ -1,0 +1,6 @@
+[package]
+name = "pesto-engine"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]

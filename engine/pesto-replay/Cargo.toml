@@ -1,0 +1,7 @@
+[package]
+name = "pesto-replay"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+pesto-engine = { path = "../pesto-engine" }

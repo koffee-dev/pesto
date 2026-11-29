@@ -1,0 +1,27 @@
+[versions]
+kotlin = "2.4.21"
+compose-mpp = "1.12.2"
+agp = "9.5.3"
+activity-compose = "1.13.0"
+motionprediction = "1.0.1"
+coroutines = "1.11.0"
+serialization = "1.13.0"
+jna = "5.19.1"
+robolectric = "4.18.1"
+
+[libraries]
+activity-compose = { module = "androidx.activity:activity-compose", version.ref = "activity-compose" }
+motionprediction = { module = "androidx.input:input-motionprediction", version.ref = "motionprediction" }
+coroutines-core = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-core", version.ref = "coroutines" }
+coroutines-swing = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-swing", version.ref = "coroutines" }
+serialization-json = { module = "org.jetbrains.kotlinx:kotlinx-serialization-json", version.ref = "serialization" }
+jna-platform = { module = "net.java.dev.jna:jna-platform", version.ref = "jna" }
+robolectric = { module = "org.robolectric:robolectric", version.ref = "robolectric" }
+
+[plugins]
+kotlin-multiplatform = { id = "org.jetbrains.kotlin.multiplatform", version.ref = "kotlin" }
+kotlin-compose = { id = "org.jetbrains.kotlin.plugin.compose", version.ref = "kotlin" }
+kotlin-serialization = { id = "org.jetbrains.kotlin.plugin.serialization", version.ref = "kotlin" }
+compose-mpp = { id = "org.jetbrains.compose", version.ref = "compose-mpp" }
+android-application = { id = "com.android.application", version.ref = "agp" }
+android-kmp-library = { id = "com.android.kotlin.multiplatform.library", version.ref = "agp" }

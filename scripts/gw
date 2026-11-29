@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# Runs the app's Gradle wrapper with the project JDK (portable install, no system JAVA_HOME needed).
+export JAVA_HOME="${PESTO_JAVA_HOME:-$USERPROFILE/.jdks/jdk-21.0.13.1+2}"
+cd "$(dirname "$0")/../app" && exec ./gradlew "$@"

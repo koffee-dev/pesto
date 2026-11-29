@@ -1,0 +1,11 @@
+[package]
+name = "pesto-ffi"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+pesto-engine = { path = "../pesto-engine" }
+jni = "0.21"
