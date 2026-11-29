@@ -33,7 +33,8 @@ where the drawing feel is already final quality.
 ## 2. Goals, non-goals, anti-goals
 
 ### Goals
-- Stylus-to-ink feel on the MovinkPad comparable to Fresco on an iPad: low latency, smooth curves at
+- Stylus-to-ink feel on the MovinkPad at least as good as Fresco (the owner's own judgement of
+  Fresco is the bar; side-by-side tests use Fresco on Windows): low latency, smooth curves at
   any speed, faithful pressure and tilt response, no lost or jumping stroke ends.
 - A Photoshop-model stamp brush engine (the model Fresco's pixel brushes use), so that later
   projects can add mixer, smudge and `.abr` import without redesign.
@@ -105,13 +106,14 @@ where the drawing feel is already final quality.
 ### 4.3 Surfaces
 - **Android:** `SurfaceView` embedded through `AndroidView`; its `ANativeWindow` becomes a wgpu
   surface. Frames are driven by `Choreographer` vsync callbacks forwarded to Rust.
-- **Desktop:** an AWT `Canvas` inside `SwingPanel`; its HWND (via JAWT) becomes a wgpu surface. The
-  window procedure is subclassed to read `WM_POINTER` pen messages (pressure, tilt, rotation,
-  barrel button, eraser end), so the desktop build supports a real pen tablet. Mouse input works
-  with pressure fixed at a configurable value.
-- Compose UI is drawn over/around the canvas surface. Panels never overlap the canvas surface in a
-  way that forces the canvas to be composited through Compose (keeps the canvas on its own fast
-  path).
+- **Desktop:** the canvas renders offscreen and the frame is copied into a Compose image, so every
+  later Fresco overlay (popovers, floating brush controls, Touch Shortcut, brush cursor) draws over
+  the canvas exactly as on Android. A heavyweight AWT canvas was rejected because Compose can't draw
+  over it. The extra copy costs a little latency, which is acceptable for a test build. The Compose
+  window's procedure is subclassed to read `WM_POINTER` pen messages (pressure, tilt, rotation,
+  barrel button, eraser end), so a real pen tablet works on desktop. Mouse input uses a configurable
+  fixed pressure. *(Claude's call: the desktop build should be able to show the full UI.)*
+- **Android:** Compose UI draws over the `SurfaceView` canvas.
 
 ## 5. Input pipeline (the core of "feel")
 
@@ -188,6 +190,15 @@ later. Fields:
 - **Fresco extras:** pressure → size range and pressure → flow range shortcuts (how Fresco's Basic
   "Hard Round / Size+Flow / Variable / Opacity" variants differ).
 
+### 6.1a Fidelity target for the dab math *(Claude's call)*
+The goal is 1:1 with Fresco, and Fresco renders `.abr` brushes with Photoshop's math. So the core
+formulas follow Photoshop's documented behaviour from project 1: round-tip hardness falloff,
+spacing, flow vs opacity build-up, Fade steps, jitter distributions, and the texture modes (multiply,
+subtract, height, with depth, brightness and contrast). Calibration is side-by-side renders against
+Fresco of the same parameter sets (hardness sweep, spacing sweep, flow build-up, texture modes),
+done once these features exist. Brushes Pesto authors itself are then tuned by feel in the brush
+lab on top of that math. This avoids rewriting shaders when `.abr` import lands in project 7.
+
 ### 6.2 The stroke buffer (avoids banding and the opacity ceiling)
 Same model as Photoshop:
 - While a stroke is in progress, dabs accumulate **flow** into a per-stroke buffer (RGBA16F on
@@ -250,8 +261,14 @@ curve. It's needed to get the brushes feeling right on the actual device.
 - **Format:** `.pesto` = zip: `document.json` (version, size, layer tree, properties),
   `layers/<id>/<tx>_<ty>.png` per non-empty tile, `thumbnail.png`. Versioned so later projects can
   add vector paths, live-paint state and frames.
-- **Autosave:** on backgrounding, on leaving the editor, and every N strokes in the background
-  (incremental: only dirty tiles are rewritten). Writes go to a temp file then atomic rename.
+- **Crash safety (per-stroke journal):** after every pen-up (and every other undoable action), the
+  changed tiles plus the action record are appended to a journal file on a background thread and
+  fsynced. On launch, a document with a non-empty journal is recovered by replaying the journal over
+  the last saved file. So a crash loses at most the stroke in progress, as the anti-goal requires.
+  *(Claude's call.)*
+- **Save/compaction:** on backgrounding, on leaving the editor, and when the journal grows past a
+  threshold, the journal is folded into the `.pesto` file (only dirty tiles rewritten, temp file +
+  atomic rename) and then truncated.
 - **Project 1 file UI:** a minimal document list (new with size presets from Fresco's list, open,
   delete). The real Fresco home/gallery is project 2.
 - **Export:** flattened PNG. **Import:** PNG/JPG as a new pixel layer (centred, fitted).
