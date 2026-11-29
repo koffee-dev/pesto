@@ -1,7 +1,7 @@
 # Checkpoint 1: drawing core + Fresco editor chrome
 
 Build: `dist/pesto-checkpoint-1.apk` (made by `scripts/make-checkpoint.ps1 -Name checkpoint-1`; the
-SHA-256 is printed by the script and repeated in the message that sent you the file).
+SHA-256 is printed by the script and repeated in the message that sent you the file). arm64 only.
 
 This is the first build for the MovinkPad. It tests two things: **how drawing feels** (the brush
 engine, latency, pressure) and **whether the editor looks and behaves like Fresco on Windows**.

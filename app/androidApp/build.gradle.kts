@@ -32,6 +32,17 @@ android {
         versionName = "0.1.0"
     }
     sourceSets["main"].assets.srcDir(engineDir.resolve("assets"))
+    // One APK per ABI: arm64 for the tablet, x86_64 for the emulator.
+    splits {
+        abi {
+            isEnable = true
+            reset()
+            include("arm64-v8a", "x86_64")
+            isUniversalApk = false
+        }
+    }
+    // Compress the engine library inside the APK (smaller download; extracted at install).
+    packaging { jniLibs { useLegacyPackaging = true } }
     buildTypes {
         // Checkpoint builds (scripts/make-checkpoint.ps1): optimised and not debuggable, so drawing
         // performance matches a shipped app; signed with the debug key for sideloading.

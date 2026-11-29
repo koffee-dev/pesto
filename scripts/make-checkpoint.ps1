@@ -1,5 +1,5 @@
 # Builds a checkpoint APK for the owner's tablet: release build (optimised, not debuggable),
-# signed with the debug key, arm64 + x86_64 engine libraries. Writes dist/pesto-<Name>.apk and
+# signed with the debug key, arm64 (the tablet's ABI) only. Writes dist/pesto-<Name>.apk and
 # prints its SHA-256.
 param([Parameter(Mandatory = $true)][string]$Name)
 $ErrorActionPreference = 'Stop'
