@@ -32,7 +32,10 @@ private enum class Screen { Home, Editor }
 /** Creates the editor state and canvas controller the app and its platform host share. */
 class AppModel(val engine: EngineApi) {
     val state = EditorState(engine)
-    val controller = CanvasController(engine, GestureConfig(), snapAngleDeg = 5f)
+    val controller = CanvasController(engine, GestureConfig(), snapAngleDeg = 5f).apply {
+        onStrokeStart = state::beginStroke
+        onStrokeEnd = state::endStroke
+    }
 }
 
 @Composable

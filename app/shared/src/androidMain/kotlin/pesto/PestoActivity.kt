@@ -51,6 +51,7 @@ open class PestoActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        pesto.platform.Haptics.attach(window.decorView)
         if (isEmulator()) android.system.Os.setenv("WGPU_BACKEND", "gl", false)
         engine = NativeEngine(EngineConfig(cacheDir = File(cacheDir, "engine").path, brushesDir = installBrushes().path))
         val model = AppModel(engine)

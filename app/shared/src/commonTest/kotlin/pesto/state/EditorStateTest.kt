@@ -11,17 +11,6 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
-private class RecordingEngine : EngineApi {
-    val commands = mutableListOf<String>()
-    override fun stroke(phase: StrokePhase, tool: ToolKind, samples: FloatArray, times: LongArray, count: Int,
-                        predicted: FloatArray, predictedTimes: LongArray, predictedCount: Int) {}
-    override fun command(json: String) { commands += json }
-    override fun requestFrame(vsyncNanos: Long) {}
-    override fun sync() {}
-    override fun pollEvents(): List<EngineEvent> = emptyList()
-    override fun close() {}
-}
-
 class EditorStateTest {
     private val pencil = BrushInfo("pesto.sketch.pencil", "Pencil", "Sketching", 5f, 1f, 1f, 25f)
     private val ink = BrushInfo("pesto.ink.pen", "Ink Pen", "Ink", 6f, 1f, 1f, 55f)

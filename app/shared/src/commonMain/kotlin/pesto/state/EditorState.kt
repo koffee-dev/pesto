@@ -40,7 +40,14 @@ data class Hsva(val h: Float, val s: Float, val v: Float, val a: Float) {
 data class BrushSettings(val size: Float, val flow: Float, val opacity: Float, val smoothing: Float)
 
 /** Editor UI state, fed by engine events; user actions become engine commands. */
-class EditorState(private val engine: EngineApi) {
+class EditorState(private val engine: EngineApi, haptics: () -> Unit = pesto.platform.Haptics::tick) {
+    /** Fresco's Touch Shortcut; its action is read when a stroke starts. */
+    val shortcut = TouchShortcutState(haptics)
+    /** True between [beginStroke] and [endStroke]; brush changes wait for the next stroke. */
+    var strokeActive = false
+        private set
+    private var sentBrush: Pair<String, BrushSettings>? = null
+    private var sentEraser: Boolean? = null
     var brushes by mutableStateOf<List<BrushInfo>>(emptyList())
         private set
     var tool by mutableStateOf(Tool.Brush)
@@ -122,10 +129,40 @@ class EditorState(private val engine: EngineApi) {
         }
     }
 
+    private val shortcutTool: FrescoTool get() = if (tool == Tool.Eraser) FrescoTool.Eraser else FrescoTool.PixelBrush
+
+    /** Brush tool with the Touch Shortcut held (or locked): erase with the current brush. */
+    private val shortcutErases: Boolean
+        get() = shortcutAction(shortcutTool, shortcut.mode) == ShortcutAction.EraseWithBrush
+
+    /**
+     * Sends the effective brush and eraser flag, unless a stroke is in progress: the engine keeps a
+     * stroke's brush fixed, and changes made mid-stroke take effect at the next [beginStroke].
+     */
     private fun sendBrush() {
+        if (strokeActive) return
+        val id = activeBrushId
         val s = current
-        engine.command(Commands.setBrush(activeBrushId, s.size, s.flow, s.opacity, s.smoothing))
-        engine.command(Commands.setEraser(tool == Tool.Eraser))
+        if (sentBrush != (id to s)) {
+            engine.command(Commands.setBrush(id, s.size, s.flow, s.opacity, s.smoothing))
+            sentBrush = id to s
+        }
+        val eraser = tool == Tool.Eraser || shortcutErases
+        if (sentEraser != eraser) {
+            engine.command(Commands.setEraser(eraser))
+            sentEraser = eraser
+        }
+    }
+
+    /** A stroke is starting: resolve the tool, brush and Touch Shortcut state for it. */
+    fun beginStroke() {
+        strokeActive = false
+        sendBrush()
+        strokeActive = true
+    }
+
+    fun endStroke() {
+        strokeActive = false
     }
 
     fun selectTool(t: Tool) {

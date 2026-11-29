@@ -45,6 +45,10 @@ class CanvasController(
     private var pbuf = FloatArray(8 * SAMPLE_STRIDE)
     private var ptimes = LongArray(8)
 
+    /** Called before the first sample of each stroke reaches the engine, and after its last. */
+    var onStrokeStart: () -> Unit = {}
+    var onStrokeEnd: () -> Unit = {}
+
     /** Called whenever something changed that needs a new frame. */
     var onNeedsFrame: () -> Unit = {}
 
@@ -114,16 +118,19 @@ class CanvasController(
             when (action) {
                 is GestureAction.StrokeBegin -> {
                     strokeTools[action.pointerId] = action.tool
+                    onStrokeStart()
                     send(StrokePhase.Down, action.pointerId, samples, emptyMap())
                 }
                 is GestureAction.StrokeMove -> send(StrokePhase.Move, action.pointerId, samples, predicted)
                 is GestureAction.StrokeEnd -> {
                     send(StrokePhase.Up, action.pointerId, samples, emptyMap())
                     strokeTools.remove(action.pointerId)
+                    onStrokeEnd()
                 }
                 is GestureAction.StrokeCancel -> {
                     send(StrokePhase.Cancel, action.pointerId, emptyMap(), emptyMap())
                     strokeTools.remove(action.pointerId)
+                    onStrokeEnd()
                 }
                 is GestureAction.Navigate -> navigate(action)
                 GestureAction.NavigateEnd -> {}
