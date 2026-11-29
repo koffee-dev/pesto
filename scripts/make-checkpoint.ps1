@@ -5,8 +5,11 @@
 param(
     [Parameter(Mandatory = $true)][string]$Name,
     [switch]$Publish,
-    [string]$NotesFile
+    [string]$NotesFile,
+    # Bundle the owner's own brushes (scripts/pack-my-brushes.ps1). Private builds only.
+    [switch]$PersonalBrushes
 )
+if ($PersonalBrushes -and $Publish) { throw "builds with personal brushes are private: they must not be published" }
 $ErrorActionPreference = 'Stop'
 $root = Resolve-Path "$PSScriptRoot\.."
 $env:JAVA_HOME = if ($env:PESTO_JAVA_HOME) { $env:PESTO_JAVA_HOME } else { "$env:USERPROFILE\.jdks\jdk-21.0.13.1+2" }
@@ -15,6 +18,8 @@ Push-Location "$root\app"
 try {
     # Gradle and cargo-ndk log to stderr; in Windows PowerShell that must not count as failure.
     $ErrorActionPreference = 'Continue'
+    # As an environment variable: gradlew.bat (cmd) would split "-Pname=value" at the "=".
+    $env:ORG_GRADLE_PROJECT_pestoPersonalBrushes = if ($PersonalBrushes) { "true" } else { "false" }
     & .\gradlew.bat :androidApp:assembleRelease 2>&1 | ForEach-Object { "$_" }
     $code = $LASTEXITCODE
     $ErrorActionPreference = 'Stop'

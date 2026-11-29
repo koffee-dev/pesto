@@ -60,13 +60,15 @@ open class PestoActivity : ComponentActivity() {
     private fun installBrushes(): File {
         val dir = File(filesDir, "brushes")
         val stamp = File(dir, ".version")
-        if (stamp.takeIf { it.exists() }?.readText() != BRUSH_SET_VERSION.toString()) {
-            dir.deleteRecursively()
+        val bundled = assets.list("brushes").orEmpty().filter { it.endsWith(".pbrush") }.sorted()
+        // Recopy when the bundled set changes (version bump, or brushes added to a private build).
+        val version = "$BRUSH_SET_VERSION:${bundled.size}:${bundled.hashCode()}"
+        if (stamp.takeIf { it.exists() }?.readText() != version) {
             dir.mkdirs()
-            assets.list("brushes").orEmpty().filter { it.endsWith(".pbrush") }.forEach { name ->
+            bundled.forEach { name ->
                 assets.open("brushes/$name").use { input -> File(dir, name).outputStream().use { input.copyTo(it) } }
             }
-            stamp.writeText(BRUSH_SET_VERSION.toString())
+            stamp.writeText(version)
         }
         return dir
     }

@@ -35,6 +35,11 @@ android {
         versionName = "0.1.0"
     }
     sourceSets["main"].assets.srcDir(engineDir.resolve("assets"))
+    // Private builds only (-PpestoPersonalBrushes=true): the owner's own brushes converted by
+    // scripts/pack-my-brushes.ps1. Never in published builds.
+    if (providers.gradleProperty("pestoPersonalBrushes").orNull == "true") {
+        sourceSets["main"].assets.srcDir(projectDir.resolve("personal-assets"))
+    }
     // One APK per ABI: arm64 for the tablet, x86_64 for the emulator.
     splits {
         abi {
@@ -45,7 +50,12 @@ android {
         }
     }
     // Compress the engine library inside the APK (smaller download; extracted at install).
-    packaging { jniLibs { useLegacyPackaging = true } }
+    // Compress the engine library and the app code inside the APK (smaller download; extracted at
+    // install). Uncompressed dex was 24 of the APK's 28 MB.
+    packaging {
+        jniLibs { useLegacyPackaging = true }
+        dex { useLegacyPackaging = true }
+    }
     buildTypes {
         // Checkpoint builds (scripts/make-checkpoint.ps1): optimised and not debuggable, so drawing
         // performance matches a shipped app; signed with the debug key for sideloading.
