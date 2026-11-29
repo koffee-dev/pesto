@@ -70,6 +70,10 @@ class EditorState(private val engine: EngineApi) {
         private set
     var lastFrameStats by mutableStateOf<EngineEvent.FrameStats?>(null)
         private set
+    /** Every frame's timing, for the latency overlay and the device report. */
+    val frameStats = pesto.debug.FrameStatsWindow(windowMs = 2000)
+    /** Preset being edited in the brush lab. */
+    var brushPreset by mutableStateOf<kotlinx.serialization.json.JsonObject?>(null)
 
     val activeBrushId: String get() = if (tool == Tool.Eraser) eraserId else brushId
 
@@ -109,7 +113,11 @@ class EditorState(private val engine: EngineApi) {
             is EngineEvent.Thumbnail -> thumbnails = thumbnails + (e.layer to e.png)
             is EngineEvent.Error -> toast = e.message
             is EngineEvent.Recovered -> toast = "Recovered ${e.entries} unsaved change${if (e.entries == 1) "" else "s"}"
-            is EngineEvent.FrameStats -> lastFrameStats = e
+            is EngineEvent.FrameStats -> {
+                lastFrameStats = e
+                frameStats.add(clockMs(), e.inputToPresentMs, e.frameMs)
+            }
+            is EngineEvent.BrushPreset -> brushPreset = e.json
             is EngineEvent.Saved, is EngineEvent.Exported -> {}
         }
     }
@@ -166,3 +174,8 @@ class EditorState(private val engine: EngineApi) {
 
     fun requestThumbnails(max: Int) = layers.forEach { engine.command(Commands.requestThumbnail(it.id, max)) }
 }
+
+private val start = kotlin.time.TimeSource.Monotonic.markNow()
+
+/** Monotonic milliseconds since app start. */
+fun clockMs(): Long = start.elapsedNow().inWholeMilliseconds

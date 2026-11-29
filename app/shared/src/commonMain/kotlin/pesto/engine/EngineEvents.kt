@@ -37,6 +37,8 @@ data class BrushInfo(
 
 sealed interface EngineEvent {
     data class Brushes(val brushes: List<BrushInfo>) : EngineEvent
+    /** Full preset JSON for the brush lab (fields as in the engine's BrushPreset). */
+    data class BrushPreset(val json: JsonObject) : EngineEvent
     data class DocumentOpened(val width: Int, val height: Int, val dpi: Float, val path: String) : EngineEvent
     data class LayersChanged(val layers: List<LayerInfo>, val active: Long) : EngineEvent
     class Thumbnail(val layer: Long, val png: ByteArray) : EngineEvent
@@ -101,6 +103,7 @@ object EngineEvents {
                     d.getValue("opacity").jsonPrimitive.float, d.getValue("smoothing").jsonPrimitive.float,
                 )
             })
+            "BrushPreset" -> EngineEvent.BrushPreset(body.jsonObject)
             "UndoState" -> EngineEvent.UndoState(
                 body.jsonObject.getValue("can_undo").jsonPrimitive.boolean,
                 body.jsonObject.getValue("can_redo").jsonPrimitive.boolean,
