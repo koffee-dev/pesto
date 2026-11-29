@@ -7,7 +7,8 @@ use crate::brush::{BrushPreset, DabBlend, DabParams, DynamicsEval, StrokeParams,
 use crate::doc::file::{self, FileError};
 use crate::doc::journal::{ActionKind, Journal, JournalWriter, RawEntry};
 use crate::doc::undo::{capture_tiles, UndoRecord, UndoStack};
-use crate::doc::{Document, LayerId};
+use crate::doc::{BlendMode, Document, LayerId};
+use crate::gpu::blend::blend_reference;
 use crate::geom::{IRect, ViewTransform};
 use crate::gpu::composite::{Compositor, LayerView};
 use crate::gpu::readback::read_texture_rgba8;
@@ -436,16 +437,15 @@ impl Core {
             let px = grid.read_rgba8(&self.gpu, IRect { min: p, max: p + IVec2::ONE });
             [px[0] as f32 / 255.0, px[1] as f32 / 255.0, px[2] as f32 / 255.0, px[3] as f32 / 255.0]
         };
-        // Premultiplied, sRGB-encoded, blended in gamma space like the compositor (Normal mode).
+        // Premultiplied, sRGB-encoded, blended in gamma space like the compositor.
         let premul = if all_layers {
             let mut acc = d.doc.background;
             if inside {
+                let mut layers = [0.0f32; 4];
                 for l in d.doc.layers.iter().filter(|l| l.props.visible) {
-                    let s = read(l).map(|c| c * l.props.opacity);
-                    for i in 0..4 {
-                        acc[i] = s[i] + acc[i] * (1.0 - s[3]);
-                    }
+                    layers = blend_reference(l.props.blend, layers, read(l), l.props.opacity);
                 }
+                acc = blend_reference(BlendMode::Normal, acc, layers, 1.0);
             }
             acc
         } else if inside {
@@ -760,6 +760,7 @@ impl Core {
                 let upper = &d.doc.layers[idx];
                 // A hidden layer contributes nothing to the merge (it is still removed).
                 let opacity = if upper.props.visible { upper.props.opacity } else { 0.0 };
+                let mode = upper.props.blend;
                 let up_keys: Vec<TileKey> = upper.pixels.as_ref().map(|g| g.keys().copied().collect()).unwrap_or_default();
                 let up_data = upper.pixels.as_ref().map(|g| g.read_tiles(&self.gpu, &up_keys)).unwrap_or_default();
                 let Some(lower) = d.doc.layer_mut(lower_id).and_then(|l| l.pixels.as_mut()) else { return };
@@ -768,7 +769,7 @@ impl Core {
                     for ((k, up), (_, low)) in up_keys.iter().zip(up_data).zip(before.iter()) {
                         let Some(up) = up else { continue };
                         let mut out = low.clone().unwrap_or_else(|| vec![0u8; up.len()]);
-                        merge_normal(&mut out, &up, opacity);
+                        merge_tile(&mut out, &up, mode, opacity);
                         lower.write_tile(&self.gpu, *k, &out);
                     }
                 }
@@ -981,10 +982,7 @@ impl Core {
         d.compositor.set_active(d.doc.active_index());
         let views: Vec<LayerView> = d
             .doc
-            .layers
-            .iter()
-            .filter_map(|l| l.pixels.as_ref().map(|p| LayerView { tiles: p, visible: l.props.visible, opacity: l.props.opacity }))
-            .collect();
+            .layer_views();
         let mut live: Vec<&StrokeRenderer> = Vec::new();
         if self.stroke.is_some() {
             live.push(&self.renderer);
@@ -1044,14 +1042,13 @@ fn unpremultiply(px: &mut [u8]) {
     }
 }
 
-/// `dst = src * opacity + dst * (1 - src.a * opacity)` on premultiplied sRGB-encoded RGBA8, the
-/// compositor's Normal blend (gamma space).
-fn merge_normal(dst: &mut [u8], src: &[u8], opacity: f32) {
+/// Blends premultiplied RGBA8 `src` onto `dst` in place with the compositor's formula.
+fn merge_tile(dst: &mut [u8], src: &[u8], mode: BlendMode, opacity: f32) {
     for (d, s) in dst.chunks_exact_mut(4).zip(src.chunks_exact(4)) {
-        let sa = s[3] as f32 / 255.0 * opacity;
+        let to = |p: &[u8]| [p[0], p[1], p[2], p[3]].map(|v| v as f32 / 255.0);
+        let r = blend_reference(mode, to(d), to(s), opacity);
         for i in 0..4 {
-            let v = s[i] as f32 * opacity + d[i] as f32 * (1.0 - sa);
-            d[i] = v.round().clamp(0.0, 255.0) as u8;
+            d[i] = (r[i] * 255.0).round() as u8;
         }
     }
 }

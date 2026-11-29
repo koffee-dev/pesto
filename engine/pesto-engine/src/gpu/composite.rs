@@ -1,16 +1,20 @@
-//! Layer compositing with cached "below" and "above" composites of the active layer.
+//! Layer compositing with a cached "below" composite of the active layer.
 //!
-//! A frame composites three things per dirty tile: below + (active layer merged with the live
-//! stroke) + above. The result lives in one canvas-sized mipmapped texture (no tile seams when the
-//! view is rotated or zoomed out). Only dirty tiles and the live stroke's tiles are recomputed.
+//! Each dirty tile is built by a chain of blend passes (`BlendPipeline`, ping-ponging between two
+//! tile textures): below-cache, then the active layer (merged with the live stroke), then the
+//! layers above. While every layer above is a plain Normal layer they are cached too, so drawing
+//! costs one blend over the caches. The result lives in one canvas-sized mipmapped texture (no tile
+//! seams when the view is rotated or zoomed out). Only dirty tiles and the live stroke's tiles are
+//! recomputed.
 
+use super::blend::BlendPipeline;
 use super::merge_pipeline::{MergeMode, MergePipeline};
-use super::util::{self, OVER};
+use super::util;
 use super::{GpuContext, TileGrid, TileKey, TILE};
 use crate::brush::DabBlend;
+use crate::doc::BlendMode;
 use crate::geom::IRect;
 use crate::stroke_render::{StrokeRenderer, LAYER_FORMAT};
-use bytemuck::{Pod, Zeroable};
 use glam::{IVec2, UVec2};
 use std::collections::HashSet;
 
@@ -19,17 +23,23 @@ pub struct LayerView<'a> {
     pub tiles: &'a TileGrid,
     pub visible: bool,
     pub opacity: f32,
+    pub blend: BlendMode,
+    /// Layer mask (alpha = hidden amount), when present and enabled.
+    pub mask: Option<&'a TileGrid>,
+}
+
+impl LayerView<'_> {
+    fn shows(&self) -> bool {
+        self.visible && self.opacity > 0.0
+    }
+
+    /// Composites like a plain "over" (cacheable above the active layer).
+    fn plain(&self) -> bool {
+        self.blend == BlendMode::Normal && self.mask.is_none()
+    }
 }
 
 const TILE_EXTENT: wgpu::Extent3d = wgpu::Extent3d { width: TILE, height: TILE, depth_or_array_layers: 1 };
-
-#[repr(C)]
-#[derive(Clone, Copy, Pod, Zeroable)]
-struct TileDraw {
-    origin: [f32; 2],
-    opacity: f32,
-    _pad: f32,
-}
 
 pub struct Compositor {
     canvas: UVec2,
@@ -45,9 +55,10 @@ pub struct Compositor {
     cache_dirty: HashSet<TileKey>,
     all_dirty: bool,
     last_stroke: HashSet<TileKey>,
-    tile_layout: wgpu::BindGroupLayout,
-    replace: wgpu::RenderPipeline,
-    over: wgpu::RenderPipeline,
+    blend: BlendPipeline,
+    /// Ping-pong tiles for blend chains.
+    acc: [wgpu::Texture; 2],
+    acc_views: [wgpu::TextureView; 2],
     mip_layout: wgpu::BindGroupLayout,
     mip: wgpu::RenderPipeline,
     sampler: wgpu::Sampler,
@@ -56,8 +67,11 @@ pub struct Compositor {
     scratch_in_view: wgpu::TextureView,
     scratch_out: wgpu::Texture,
     scratch_out_view: wgpu::TextureView,
+    blank_tex: wgpu::Texture,
     blank_view: wgpu::TextureView,
     rendered_last: usize,
+    /// Whether the above cache is in use (all layers above the active one are plain).
+    above_cached: bool,
 }
 
 fn tile_tex(gpu: &GpuContext, label: &str, usage: wgpu::TextureUsages) -> wgpu::Texture {
@@ -92,7 +106,10 @@ impl Compositor {
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format: LAYER_FORMAT,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING
+                | wgpu::TextureUsages::RENDER_ATTACHMENT
+                | wgpu::TextureUsages::COPY_SRC
+                | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
         });
         let full_view = texture.create_view(&Default::default());
@@ -100,13 +117,12 @@ impl Compositor {
             .map(|l| texture.create_view(&wgpu::TextureViewDescriptor { base_mip_level: l, mip_level_count: Some(1), ..Default::default() }))
             .collect();
 
-        let module = device.create_shader_module(wgpu::include_wgsl!("shaders/composite.wgsl"));
-        let tile_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("composite tile"),
-            entries: &[util::uniform_entry(0, wgpu::ShaderStages::FRAGMENT), util::texture_entry(1, wgpu::TextureViewDimension::D2, false)],
-        });
-        let replace = util::pipeline(gpu, "composite replace", &module, "vs_full", "fs_tile", &tile_layout, LAYER_FORMAT, None);
-        let over = util::pipeline(gpu, "composite over", &module, "vs_full", "fs_tile", &tile_layout, LAYER_FORMAT, Some(OVER));
+        let acc_usage = wgpu::TextureUsages::TEXTURE_BINDING
+            | wgpu::TextureUsages::RENDER_ATTACHMENT
+            | wgpu::TextureUsages::COPY_SRC
+            | wgpu::TextureUsages::COPY_DST;
+        let acc = [tile_tex(gpu, "blend acc 0", acc_usage), tile_tex(gpu, "blend acc 1", acc_usage)];
+        let acc_views = [acc[0].create_view(&Default::default()), acc[1].create_view(&Default::default())];
         let mip_module = device.create_shader_module(wgpu::include_wgsl!("shaders/mip.wgsl"));
         let mip_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("mip"),
@@ -119,7 +135,8 @@ impl Compositor {
         let scratch_in_view = scratch_in.create_view(&Default::default());
         let scratch_out = tile_tex(gpu, "composite scratch out", wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC);
         let scratch_out_view = scratch_out.create_view(&Default::default());
-        let blank_view = tile_tex(gpu, "transparent tile", wgpu::TextureUsages::TEXTURE_BINDING).create_view(&Default::default());
+        let blank_tex = tile_tex(gpu, "transparent tile", wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC);
+        let blank_view = blank_tex.create_view(&Default::default());
 
         Self {
             canvas,
@@ -133,9 +150,9 @@ impl Compositor {
             cache_dirty: HashSet::new(),
             all_dirty: true,
             last_stroke: HashSet::new(),
-            tile_layout,
-            replace,
-            over,
+            blend: BlendPipeline::new(gpu, LAYER_FORMAT),
+            acc,
+            acc_views,
             mip_layout,
             mip,
             sampler: util::linear_sampler(gpu, wgpu::AddressMode::ClampToEdge),
@@ -144,8 +161,10 @@ impl Compositor {
             scratch_in_view,
             scratch_out,
             scratch_out_view,
+            blank_tex,
             blank_view,
             rendered_last: 0,
+            above_cached: true,
         }
     }
 
@@ -191,40 +210,57 @@ impl Compositor {
         }
     }
 
-    fn draw_tile(&self, gpu: &GpuContext, pass: &mut wgpu::RenderPass, pipeline: &wgpu::RenderPipeline, src: &wgpu::TextureView, origin: IVec2, opacity: f32) {
-        let u = util::uniform_buffer(gpu, "tile draw", &TileDraw { origin: [origin.x as f32, origin.y as f32], opacity, _pad: 0.0 });
-        let bg = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("tile draw"),
-            layout: &self.tile_layout,
-            entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: u.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(src) },
-            ],
-        });
-        pass.set_pipeline(pipeline);
-        pass.set_bind_group(0, &bg, &[]);
-        pass.draw(0..3, 0..1);
+    /// Blends `steps` (source view, mode, opacity, mask view) in order onto `start` (transparent
+    /// when `None`); returns the index of the accumulator tile that holds the result, or `None`
+    /// when nothing was drawn (the result is `start`).
+    fn chain(
+        &self,
+        gpu: &GpuContext,
+        enc: &mut wgpu::CommandEncoder,
+        start: Option<&wgpu::TextureView>,
+        steps: &[(&wgpu::TextureView, BlendMode, f32, Option<&wgpu::TextureView>)],
+    ) -> Option<usize> {
+        let mut cur: Option<usize> = None;
+        for &(src, mode, opacity, mask) in steps {
+            let out = cur.map_or(0, |c| 1 - c);
+            let dst = match cur {
+                Some(c) => &self.acc_views[c],
+                None => start.unwrap_or(&self.blank_view),
+            };
+            self.blend.encode(gpu, enc, dst, src, mask, None, &self.acc_views[out], mode, opacity);
+            cur = Some(out);
+        }
+        cur
     }
 
     /// Rebuilds one cache tile from `layers`; removes it when nothing is there.
     fn rebuild_cache(gpu: &GpuContext, this: &Self, cache: &mut TileGrid, layers: &[LayerView], key: TileKey, enc: &mut wgpu::CommandEncoder) {
-        let present: Vec<&LayerView> = layers.iter().filter(|l| l.visible && l.opacity > 0.0 && l.tiles.get(key).is_some()).collect();
-        if present.is_empty() {
+        let steps: Vec<_> = layers
+            .iter()
+            .filter(|l| l.shows())
+            .filter_map(|l| l.tiles.get(key).map(|t| (&t.view, l.blend, l.opacity, l.mask.and_then(|m| m.get(key)).map(|m| &m.view))))
+            .collect();
+        let Some(result) = this.chain(gpu, enc, None, &steps) else {
             cache.remove(key);
             return;
-        }
-        let view = &cache.get_or_alloc(gpu, key).view;
-        let mut pass = util::color_pass(enc, "cache tile", view, wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT));
-        for l in present {
-            let src = &l.tiles.get(key).expect("filtered above").view;
-            this.draw_tile(gpu, &mut pass, &this.over, src, IVec2::ZERO, l.opacity);
-        }
+        };
+        let tile = cache.get_or_alloc(gpu, key);
+        enc.copy_texture_to_texture(this.acc[result].as_image_copy(), tile.texture.as_image_copy(), TILE_EXTENT);
     }
 
     /// Recomputes dirty tiles (and the live stroke's tiles) and their mips.
     pub fn render(&mut self, gpu: &GpuContext, layers: &[LayerView], live: &[&StrokeRenderer]) {
         let all = TileGrid::new(LAYER_FORMAT, self.canvas);
         let full = all.canvas_rect();
+        let active = self.active.min(layers.len().saturating_sub(1));
+        let (below_layers, rest) = layers.split_at(active.min(layers.len()));
+        let above_layers = rest.get(1..).unwrap_or(&[]);
+        // The above cache is an "over" composite: valid only while every layer above is plain.
+        let above_cached = above_layers.iter().all(LayerView::plain);
+        if above_cached != self.above_cached {
+            self.above_cached = above_cached;
+            self.all_dirty = true;
+        }
         if self.all_dirty {
             let keys: Vec<TileKey> = all.tiles_for_rect(full).collect();
             self.dirty.extend(keys.iter().copied());
@@ -236,17 +272,18 @@ impl Compositor {
         todo.extend(stroke_tiles.iter().copied());
         todo.extend(self.last_stroke.drain());
         self.last_stroke = stroke_tiles;
-        let active = self.active.min(layers.len().saturating_sub(1));
 
         let mut enc = gpu.device.create_command_encoder(&Default::default());
         let cache_keys: Vec<TileKey> = self.cache_dirty.drain().collect();
-        let (below_layers, rest) = layers.split_at(active.min(layers.len()));
-        let above_layers = rest.get(1..).unwrap_or(&[]);
         let mut below = std::mem::replace(&mut self.below, TileGrid::new(LAYER_FORMAT, self.canvas));
         let mut above = std::mem::replace(&mut self.above, TileGrid::new(LAYER_FORMAT, self.canvas));
         for &key in &cache_keys {
             Self::rebuild_cache(gpu, self, &mut below, below_layers, key, &mut enc);
-            Self::rebuild_cache(gpu, self, &mut above, above_layers, key, &mut enc);
+            if above_cached {
+                Self::rebuild_cache(gpu, self, &mut above, above_layers, key, &mut enc);
+            } else {
+                above.remove(key);
+            }
         }
         self.below = below;
         self.above = above;
@@ -277,23 +314,41 @@ impl Compositor {
                 active_src = Some(&self.scratch_out_view);
             }
 
-            let origin = key.origin();
-            let rect = key.rect().intersect(&full);
-            {
-                let mut pass = util::load_pass(&mut enc, "composite tile", &self.mip_views[0]);
-                pass.set_viewport(origin.x as f32, origin.y as f32, TILE as f32, TILE as f32, 0.0, 1.0);
-                pass.set_scissor_rect(rect.min.x as u32, rect.min.y as u32, rect.width() as u32, rect.height() as u32);
-                let below_src = self.below.get(key).map_or(&self.blank_view, |t| &t.view);
-                self.draw_tile(gpu, &mut pass, &self.replace, below_src, origin, 1.0);
-                if let (Some(l), Some(src)) = (active_layer, active_src) {
-                    if l.visible && l.opacity > 0.0 {
-                        self.draw_tile(gpu, &mut pass, &self.over, src, origin, l.opacity);
-                    }
-                }
-                if let Some(t) = self.above.get(key) {
-                    self.draw_tile(gpu, &mut pass, &self.over, &t.view, origin, 1.0);
+            let mut steps = Vec::new();
+            if let (Some(l), Some(src)) = (active_layer, active_src) {
+                if l.shows() {
+                    steps.push((src, l.blend, l.opacity, l.mask.and_then(|m| m.get(key)).map(|m| &m.view)));
                 }
             }
+            if above_cached {
+                if let Some(t) = self.above.get(key) {
+                    steps.push((&t.view, BlendMode::Normal, 1.0, None));
+                }
+            } else {
+                for l in above_layers.iter().filter(|l| l.shows()) {
+                    if let Some(t) = l.tiles.get(key) {
+                        steps.push((&t.view, l.blend, l.opacity, l.mask.and_then(|m| m.get(key)).map(|m| &m.view)));
+                    }
+                }
+            }
+            let start = self.below.get(key);
+            let result = self.chain(gpu, &mut enc, start.map(|t| &t.view), &steps);
+            let src_tex = match result {
+                Some(i) => &self.acc[i],
+                None => start.map_or(&self.blank_tex, |t| &t.texture),
+            };
+            let origin = key.origin();
+            let rect = key.rect().intersect(&full);
+            enc.copy_texture_to_texture(
+                src_tex.as_image_copy(),
+                wgpu::TexelCopyTextureInfo {
+                    texture: &self.texture,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d { x: origin.x as u32, y: origin.y as u32, z: 0 },
+                    aspect: wgpu::TextureAspect::All,
+                },
+                wgpu::Extent3d { width: rect.width() as u32, height: rect.height() as u32, depth_or_array_layers: 1 },
+            );
             union = Some(match union {
                 None => rect,
                 Some(u) => IRect { min: u.min.min(rect.min), max: u.max.max(rect.max) },

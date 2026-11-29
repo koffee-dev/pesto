@@ -6,7 +6,7 @@
 
 use super::document::{DocStructure, Document, Layer, LayerId, LayerKind};
 use crate::geom::IRect;
-use crate::gpu::composite::{Compositor, LayerView};
+use crate::gpu::composite::Compositor;
 use crate::gpu::readback::read_texture_rgba8;
 use crate::gpu::{GpuContext, TileGrid, TileKey, TILE};
 use crate::stroke_render::LAYER_FORMAT;
@@ -179,11 +179,7 @@ pub fn load(gpu: &GpuContext, path: &Path) -> Result<Document, FileError> {
 /// The document composited over its paper colour, as straight RGBA8.
 pub fn flatten(doc: &Document, gpu: &GpuContext) -> Vec<u8> {
     let mut comp = Compositor::new(gpu, doc.size);
-    let views: Vec<LayerView> = doc
-        .layers
-        .iter()
-        .filter_map(|l| l.pixels.as_ref().map(|p| LayerView { tiles: p, visible: l.props.visible, opacity: l.props.opacity }))
-        .collect();
+    let views = doc.layer_views();
     comp.set_active(0);
     comp.render(gpu, &views, &[]);
     let mut px = read_texture_rgba8(gpu, comp.texture(), IRect { min: IVec2::ZERO, max: doc.size.as_ivec2() });

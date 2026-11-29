@@ -26,10 +26,49 @@ pub enum LayerKind {
     Text,
 }
 
+/// Fresco's layer blend modes, in its menu order.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum BlendMode {
     #[default]
     Normal,
+    Multiply,
+    Darken,
+    ColorBurn,
+    LinearBurn,
+    Lighten,
+    Screen,
+    ColorDodge,
+    LinearDodge,
+    Overlay,
+    SoftLight,
+    HardLight,
+    VividLight,
+    LinearLight,
+    PinLight,
+    HardMix,
+    Difference,
+    Exclusion,
+    Subtract,
+    Divide,
+    Hue,
+    Saturation,
+    Color,
+    Luminosity,
+}
+
+impl BlendMode {
+    pub const ALL: [BlendMode; 24] = [
+        BlendMode::Normal, BlendMode::Multiply, BlendMode::Darken, BlendMode::ColorBurn, BlendMode::LinearBurn,
+        BlendMode::Lighten, BlendMode::Screen, BlendMode::ColorDodge, BlendMode::LinearDodge, BlendMode::Overlay,
+        BlendMode::SoftLight, BlendMode::HardLight, BlendMode::VividLight, BlendMode::LinearLight, BlendMode::PinLight,
+        BlendMode::HardMix, BlendMode::Difference, BlendMode::Exclusion, BlendMode::Subtract, BlendMode::Divide,
+        BlendMode::Hue, BlendMode::Saturation, BlendMode::Color, BlendMode::Luminosity,
+    ];
+
+    /// Index used by `blend.wgsl` (declaration order).
+    pub fn shader_id(self) -> u32 {
+        Self::ALL.iter().position(|m| *m == self).unwrap_or(0) as u32
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -122,6 +161,22 @@ impl Document {
         let props = LayerProps::named(format!("Layer {}", self.next_name));
         self.next_name += 1;
         Layer { id, kind: LayerKind::Pixel, props, pixels: Some(TileGrid::new(LAYER_FORMAT, self.size)) }
+    }
+
+    /// The pixel layers as the compositor sees them, bottom to top.
+    pub fn layer_views(&self) -> Vec<crate::gpu::composite::LayerView<'_>> {
+        self.layers
+            .iter()
+            .filter_map(|l| {
+                l.pixels.as_ref().map(|p| crate::gpu::composite::LayerView {
+                    tiles: p,
+                    visible: l.props.visible,
+                    opacity: l.props.opacity,
+                    blend: l.props.blend,
+                    mask: None,
+                })
+            })
+            .collect()
     }
 
     pub fn ids(&self) -> Vec<LayerId> {

@@ -1,3 +1,4 @@
+use pesto_engine::doc::BlendMode;
 use glam::{UVec2, Vec2};
 use pesto_engine::brush::{DabBlend, DabParams};
 use pesto_engine::geom::{IRect, ViewTransform};
@@ -35,9 +36,9 @@ fn three_layers_composite_normal_over() {
     let green = filled([0, 128, 0, 128], full);
     let blue = filled([0, 0, 255, 255], IRect::new(0, 0, 10, 10));
     let layers = [
-        LayerView { tiles: &red, visible: true, opacity: 1.0 },
-        LayerView { tiles: &green, visible: true, opacity: 1.0 },
-        LayerView { tiles: &blue, visible: true, opacity: 0.5 },
+        LayerView { tiles: &red, visible: true, opacity: 1.0, blend: BlendMode::Normal, mask: None },
+        LayerView { tiles: &green, visible: true, opacity: 1.0, blend: BlendMode::Normal, mask: None },
+        LayerView { tiles: &blue, visible: true, opacity: 0.5, blend: BlendMode::Normal, mask: None },
     ];
     let mut c = Compositor::new(g, UVec2::splat(W));
     c.set_active(1);
@@ -52,7 +53,7 @@ fn hidden_layer_ignored() {
     let full = IRect::new(0, 0, W as i32, W as i32);
     let red = filled([255, 0, 0, 255], full);
     let blue = filled([0, 0, 255, 255], full);
-    let layers = [LayerView { tiles: &red, visible: true, opacity: 1.0 }, LayerView { tiles: &blue, visible: false, opacity: 1.0 }];
+    let layers = [LayerView { tiles: &red, visible: true, opacity: 1.0, blend: BlendMode::Normal, mask: None }, LayerView { tiles: &blue, visible: false, opacity: 1.0, blend: BlendMode::Normal, mask: None }];
     let mut c = Compositor::new(g, UVec2::splat(W));
     c.set_active(0);
     c.render(g, &layers, &[]);
@@ -77,7 +78,7 @@ fn live_stroke_matches_merged_result() {
     let mut live = Compositor::new(g, UVec2::splat(W));
     live.set_active(1);
     {
-        let layers = [LayerView { tiles: &base, visible: true, opacity: 1.0 }, LayerView { tiles: &active, visible: true, opacity: 0.9 }];
+        let layers = [LayerView { tiles: &base, visible: true, opacity: 1.0, blend: BlendMode::Normal, mask: None }, LayerView { tiles: &active, visible: true, opacity: 0.9, blend: BlendMode::Normal, mask: None }];
         live.render(g, &layers, &[&sr]);
     }
     let live_px = read_texture_rgba8(g, live.texture(), full);
@@ -85,7 +86,7 @@ fn live_stroke_matches_merged_result() {
     sr.merge_into(g, &mut active);
     let mut merged = Compositor::new(g, UVec2::splat(W));
     merged.set_active(1);
-    let layers = [LayerView { tiles: &base, visible: true, opacity: 1.0 }, LayerView { tiles: &active, visible: true, opacity: 0.9 }];
+    let layers = [LayerView { tiles: &base, visible: true, opacity: 1.0, blend: BlendMode::Normal, mask: None }, LayerView { tiles: &active, visible: true, opacity: 0.9, blend: BlendMode::Normal, mask: None }];
     merged.render(g, &layers, &[]);
     let merged_px = read_texture_rgba8(g, merged.texture(), full);
     let worst = live_px.iter().zip(&merged_px).map(|(a, b)| a.abs_diff(*b)).max().unwrap();
@@ -97,7 +98,7 @@ fn only_dirty_tiles_recomputed() {
     let g = gpu();
     let full = IRect::new(0, 0, W as i32, W as i32);
     let red = filled([255, 0, 0, 255], full);
-    let layers = [LayerView { tiles: &red, visible: true, opacity: 1.0 }];
+    let layers = [LayerView { tiles: &red, visible: true, opacity: 1.0, blend: BlendMode::Normal, mask: None }];
     let mut c = Compositor::new(g, UVec2::splat(W));
     c.set_active(0);
     c.render(g, &layers, &[]);
@@ -114,7 +115,7 @@ fn view_draw_rotated_matches_golden() {
     let g = gpu();
     let red = filled([255, 0, 0, 255], IRect::new(0, 0, 256, 256));
     let blue = filled([0, 0, 200, 200], IRect::new(200, 200, 450, 300));
-    let layers = [LayerView { tiles: &red, visible: true, opacity: 1.0 }, LayerView { tiles: &blue, visible: true, opacity: 1.0 }];
+    let layers = [LayerView { tiles: &red, visible: true, opacity: 1.0, blend: BlendMode::Normal, mask: None }, LayerView { tiles: &blue, visible: true, opacity: 1.0, blend: BlendMode::Normal, mask: None }];
     let mut c = Compositor::new(g, UVec2::splat(W));
     c.set_active(1);
     c.render(g, &layers, &[]);

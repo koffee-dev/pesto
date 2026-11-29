@@ -1,3 +1,4 @@
+pub mod blend;
 pub mod composite;
 pub mod context;
 pub mod dab_pipeline;
