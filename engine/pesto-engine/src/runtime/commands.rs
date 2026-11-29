@@ -67,6 +67,9 @@ pub enum Command {
     RenderBrushPreview { id: String, width: u32, height: u32, size_px: f32, color: [f32; 4] },
     /// Renames the open document's file (and its journal); emits `DocumentOpened` with the new path.
     RenameDocument(String),
+    /// "Add brushes": loads a `.pbrush` file into the library (copied into the brushes directory
+    /// when there is one) and answers with `Event::Brushes`.
+    ImportBrushes(PathBuf),
     /// App went to the background: finish any stroke and save.
     Background,
     Foreground,

@@ -34,6 +34,7 @@ fun EditorScreen(
     documentName: String,
     onHome: () -> Unit,
     onSettings: () -> Unit,
+    onAddBrushes: () -> Unit = {},
     canvas: @Composable (Modifier) -> Unit,
 ) {
     val c = Fresco.colors
@@ -81,7 +82,7 @@ fun EditorScreen(
             LatencyOverlay(state, Modifier.align(Alignment.TopEnd).padding(top = top + 8.dp, end = right + 120.dp))
         }
         ToastHost(ui.toasts, Modifier.align(Alignment.TopCenter).padding(top = top + 16.dp))
-        EditorPopovers(state, ui)
+        EditorPopovers(state, ui, onAddBrushes)
     }
 }
 

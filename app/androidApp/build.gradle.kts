@@ -15,6 +15,9 @@ val cargoBuildAndroid by tasks.registering(Exec::class) {
     description = "Builds pesto-ffi for Android ABIs with cargo-ndk"
     workingDir = engineDir
     environment("ANDROID_NDK_HOME", file(sdkDir).resolve("ndk/29.0.14206865").absolutePath)
+    // Release LTO of wgpu with many parallel rustc jobs ran out of memory (rustc access violations)
+    // next to the Gradle daemon on a 16 GB machine.
+    environment("CARGO_BUILD_JOBS", "4")
     commandLine("cargo", "ndk", "-t", "arm64-v8a", "-t", "x86_64", "-P", "30",
         "-o", jniOut.absolutePath, "build", "-p", "pesto-ffi", "--release")
 }

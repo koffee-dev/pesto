@@ -16,6 +16,8 @@ import pesto.engine.EngineApi
 import pesto.engine.EngineEvent
 import pesto.input.GestureConfig
 import pesto.platform.Haptics
+import pesto.platform.MemorySettingsStore
+import pesto.platform.SettingsStore
 import pesto.state.EditorState
 import pesto.ui.editor.EditorScreen
 import pesto.ui.editor.UiState
@@ -34,6 +36,8 @@ class AppHost(
     /** Lets the user pick an image; calls back with a readable file path, or never if cancelled. */
     val pickImage: (onPicked: (String) -> Unit) -> Unit,
     val screenSize: Pair<Int, Int>,
+    /** Lets the user pick a `.pbrush` file; calls back with a readable path, or never if cancelled. */
+    val pickBrushFile: (onPicked: (String) -> Unit) -> Unit,
     /** Settings > Experimental: input recordings and the device report. */
     val experimental: ExperimentalHost,
 )
@@ -41,8 +45,8 @@ class AppHost(
 private enum class Screen { Home, Editor }
 
 /** Creates the editor state and canvas controller the app and its platform host share. */
-class AppModel(val engine: EngineApi) {
-    val state = EditorState(engine)
+class AppModel(val engine: EngineApi, store: SettingsStore = MemorySettingsStore()) {
+    val state = EditorState(engine, store = store)
     val ui = UiState()
     val controller = CanvasController(engine, GestureConfig(), snapAngleDeg = 5f).apply {
         onStrokeStart = state::beginStroke
@@ -124,6 +128,7 @@ fun App(
                     screen = Screen.Home
                 },
                 onSettings = { model.ui.close(); model.ui.settingsOpen = true },
+                onAddBrushes = { host.pickBrushFile(state::importBrushes) },
                 canvas = canvas,
             )
         }

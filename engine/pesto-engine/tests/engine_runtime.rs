@@ -352,3 +352,20 @@ fn brush_preview_png_has_stroke_pixels() {
     // The document is untouched.
     assert_eq!(darkest_on_row(&frame(&e), 30), 255);
 }
+
+#[test]
+fn imported_brush_file_joins_the_library_and_renders() {
+    let dir = tempfile::tempdir().unwrap();
+    let e = start(dir.path());
+    let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("../assets/brushes");
+    let file = std::fs::read_dir(&assets).unwrap().filter_map(|f| f.ok().map(|f| f.path()))
+        .find(|p| p.extension().is_some_and(|x| x == "pbrush")).expect("an asset brush");
+    e.send(Command::ImportBrushes(file.clone()));
+    let list = events(&e).into_iter().rev().find_map(|ev| if let Event::Brushes(b) = ev { Some(b) } else { None }).expect("Brushes after import");
+    let id = file.file_stem().unwrap().to_string_lossy().to_string();
+    assert!(list.iter().any(|b| b.id == id), "{id} not in {:?}", list.iter().map(|b| &b.id).collect::<Vec<_>>());
+    e.send(Command::RenderBrushPreview { id: id.clone(), width: 160, height: 48, size_px: 10.0, color: [0.0, 0.0, 0.0, 1.0] });
+    let png = events(&e).into_iter().find_map(|ev| if let Event::BrushPreview { png, .. } = ev { Some(png) } else { None }).unwrap();
+    let img = image::load_from_memory(&png).unwrap().to_rgba8();
+    assert!(img.pixels().any(|p| p[3] > 100));
+}

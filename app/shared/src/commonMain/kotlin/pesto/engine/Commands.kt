@@ -119,6 +119,7 @@ object Commands {
         })
 
     fun renameDocument(name: String) = tagged("RenameDocument", JsonPrimitive(name))
+    fun importBrushes(path: String) = tagged("ImportBrushes", JsonPrimitive(path))
 
     fun setLayerProps(id: Long, p: LayerProps) = layer(buildJsonObject {
         put("SetProps", buildJsonObject {

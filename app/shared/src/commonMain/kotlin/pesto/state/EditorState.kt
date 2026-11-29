@@ -10,6 +10,10 @@ import pesto.engine.EngineApi
 import pesto.engine.EngineEvent
 import pesto.engine.LayerInfo
 import pesto.engine.props
+import pesto.platform.MemorySettingsStore
+import pesto.platform.SettingsStore
+import pesto.platform.getList
+import pesto.platform.putList
 import kotlin.math.abs
 import kotlin.jvm.JvmName
 import kotlin.math.floor
@@ -57,7 +61,21 @@ data class Loupe(val x: Float, val y: Float, val previous: Hsva, val current: Hs
 data class BrushSettings(val size: Float, val flow: Float, val opacity: Float, val smoothing: Float)
 
 /** Editor UI state, fed by engine events; user actions become engine commands. */
-class EditorState(private val engine: EngineApi, haptics: () -> Unit = pesto.platform.Haptics::tick) {
+class EditorState(
+    private val engine: EngineApi,
+    haptics: () -> Unit = pesto.platform.Haptics::tick,
+    private val store: SettingsStore = MemorySettingsStore(),
+) {
+    /** Brushes starred in the Brushes panel. */
+    var favoriteBrushes by mutableStateOf(store.getList(KEY_FAVORITES).toSet())
+        private set
+    /** Last used brushes, most recent first (Fresco keeps 10). */
+    var recentBrushes by mutableStateOf(store.getList(KEY_RECENTS))
+        private set
+    /** Brush categories hidden with Manage brushes. */
+    var hiddenCategories by mutableStateOf(store.getList(KEY_HIDDEN).toSet())
+        private set
+    private val requestedPreviews = HashSet<String>()
     /** Fresco's Touch Shortcut; its action is read when a stroke starts. */
     val shortcut = TouchShortcutState(haptics)
     /** True between [beginStroke] and [endStroke]; brush changes wait for the next stroke. */
@@ -252,8 +270,32 @@ class EditorState(private val engine: EngineApi, haptics: () -> Unit = pesto.pla
     /** Selects a brush for the current tool (an eraser brush while erasing, a paint brush otherwise). */
     fun selectBrush(id: String) {
         if (tool == Tool.Eraser) eraserId = id else brushId = id
+        recentBrushes = (listOf(id) + recentBrushes.filter { it != id }).take(MAX_RECENT_BRUSHES)
+        store.putList(KEY_RECENTS, recentBrushes)
         sendBrush()
     }
+
+    fun toggleFavorite(id: String) {
+        favoriteBrushes = if (id in favoriteBrushes) favoriteBrushes - id else favoriteBrushes + id
+        store.putList(KEY_FAVORITES, favoriteBrushes)
+    }
+
+    /** Shows or hides a category; the last visible one of [all] cannot be hidden. */
+    fun setCategoryVisible(category: String, visible: Boolean, all: Collection<String>) {
+        val next = if (visible) hiddenCategories - category else hiddenCategories + category
+        if (all.all { it in next }) return
+        hiddenCategories = next
+        store.putList(KEY_HIDDEN, hiddenCategories)
+    }
+
+    /** Asks the engine once per brush for its card preview (light stroke for the dark panel). */
+    fun requestBrushPreview(id: String) {
+        if (!requestedPreviews.add(id)) return
+        val size = brushes.firstOrNull { it.id == id }?.defaultSize?.coerceIn(10f, 28f) ?: 14f
+        engine.command(Commands.renderBrushPreview(id, PREVIEW_W, PREVIEW_H, size, 0.9f, 0.9f, 0.9f, 1f))
+    }
+
+    fun importBrushes(path: String) = engine.command(Commands.importBrushes(path))
 
     private fun update(change: (BrushSettings) -> BrushSettings) {
         settings[activeBrushId] = change(current)
@@ -311,6 +353,13 @@ class EditorState(private val engine: EngineApi, haptics: () -> Unit = pesto.pla
 }
 
 const val MAX_RECENT_COLORS = 18
+const val MAX_RECENT_BRUSHES = 10
+/** Brush card preview size in px. */
+const val PREVIEW_W = 440
+const val PREVIEW_H = 96
+private const val KEY_FAVORITES = "brushes.favorites"
+private const val KEY_RECENTS = "brushes.recent"
+private const val KEY_HIDDEN = "brushes.hiddenCategories"
 
 private val start = kotlin.time.TimeSource.Monotonic.markNow()
 

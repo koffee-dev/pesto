@@ -5,6 +5,7 @@ import android.os.Build
 import android.os.Bundle
 import androidx.core.content.FileProvider
 import pesto.debug.ReportExporter
+import pesto.platform.AndroidSettingsStore
 import pesto.ui.settings.ExperimentalHost
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -29,6 +30,19 @@ private const val BRUSH_SET_VERSION = 1
 open class PestoActivity : ComponentActivity() {
     private lateinit var engine: NativeEngine
     private var onImagePicked: ((String) -> Unit)? = null
+    private var onBrushPicked: ((String) -> Unit)? = null
+
+    private val pickBrush = registerForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        val callback = onBrushPicked ?: return@registerForActivityResult
+        onBrushPicked = null
+        uri ?: return@registerForActivityResult
+        val name = contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+            ?.use { c -> if (c.moveToFirst()) c.getString(0) else null } ?: "imported.pbrush"
+        if (!name.endsWith(".pbrush", ignoreCase = true)) return@registerForActivityResult
+        val dest = File(cacheDir, name)
+        contentResolver.openInputStream(uri)?.use { input -> dest.outputStream().use { input.copyTo(it) } }
+        callback(dest.path)
+    }
 
     private val pickImage = registerForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         val callback = onImagePicked ?: return@registerForActivityResult
@@ -62,7 +76,7 @@ open class PestoActivity : ComponentActivity() {
         pesto.platform.Haptics.attach(window.decorView)
         if (isEmulator()) android.system.Os.setenv("WGPU_BACKEND", "gl", false)
         engine = NativeEngine(EngineConfig(cacheDir = File(cacheDir, "engine").path, brushesDir = installBrushes().path))
-        val model = AppModel(engine)
+        val model = AppModel(engine, AndroidSettingsStore(this))
         val store = DocumentStore(File(filesDir, "documents"))
         val metrics = resources.displayMetrics
         setContent {
@@ -73,6 +87,7 @@ open class PestoActivity : ComponentActivity() {
                     newDocumentPath = store::newPath,
                     deleteDocument = store::delete,
                     pickImage = { callback -> onImagePicked = callback; pickImage.launch("image/*") },
+                    pickBrushFile = { callback -> onBrushPicked = callback; pickBrush.launch("*/*") },
                     screenSize = maxOf(metrics.widthPixels, metrics.heightPixels) to minOf(metrics.widthPixels, metrics.heightPixels),
                     experimental = ExperimentalHost(
                         recordingPath = { File(recordingsDir(), "session-${stamp()}.pinput").path },

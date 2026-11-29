@@ -12,19 +12,19 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import pesto.state.EditorState
-import pesto.state.Tool
 import pesto.ui.icons.FrescoIcons
 import pesto.ui.kit.FrescoText
 import pesto.ui.kit.Menu
 import pesto.ui.kit.Popover as PopoverBox
 import pesto.ui.kit.PopoverSide
 import pesto.ui.kit.SliderRow
+import pesto.ui.panels.BrushesPanel
 import pesto.ui.theme.Fresco
 import kotlin.math.roundToInt
 
 /** Renders whichever transient popover [ui] has open, anchored to its control. */
 @Composable
-fun EditorPopovers(state: EditorState, ui: UiState) {
+fun EditorPopovers(state: EditorState, ui: UiState, onAddBrushes: () -> Unit) {
     val p = ui.popover ?: return
     val side = when (p) {
         Popover.LayerActions, Popover.AddLayer -> PopoverSide.Left
@@ -32,7 +32,7 @@ fun EditorPopovers(state: EditorState, ui: UiState) {
     }
     PopoverBox(ui.popoverAnchor, side, onDismiss = ui::close) {
         when (p) {
-            Popover.Brushes -> BrushList(state, ui)
+            Popover.Brushes -> BrushesPanel(state, onSelected = ui::close, onAddBrushes = { ui.close(); onAddBrushes() })
             Popover.Color -> ColorSliders(state)
             Popover.SizeWell -> WellSlider("Brush size", state.current.size, 1f..1000f, 1f, { "${it.roundToInt()} px" }, state::setSize)
             Popover.FlowWell -> WellSlider("Flow", state.current.flow * 100f, 1f..100f, 1f, { "${it.roundToInt()}%" }) { state.setFlow(it / 100f) }
@@ -47,31 +47,6 @@ fun EditorPopovers(state: EditorState, ui: UiState) {
 private fun WellSlider(title: String, value: Float, range: ClosedFloatingPointRange<Float>, step: Float, format: (Float) -> String, onChange: (Float) -> Unit) {
     Column(Modifier.width(240.dp).padding(16.dp)) {
         SliderRow(title, value, range, step, default = value, format = format, onChange = onChange)
-    }
-}
-
-/**
- * Brush list for the brush and eraser tools, grouped by category. Stage-2 Task 8 replaces it with
- * Fresco's full Brushes panel (cards, previews, favourites).
- */
-@Composable
-private fun BrushList(state: EditorState, ui: UiState) {
-    val erasing = state.tool == Tool.Eraser
-    val brushes = state.brushes.filter { (it.category == "Erasers") == erasing }
-    Column(Modifier.width(280.dp).heightIn(max = 560.dp).verticalScroll(rememberScrollState()).padding(vertical = 12.dp)) {
-        FrescoText("Brushes", Modifier.padding(horizontal = 16.dp, vertical = 4.dp), style = Fresco.type.title)
-        for ((category, list) in brushes.groupBy { it.category }) {
-            FrescoText(category.uppercase(), Modifier.padding(start = 16.dp, top = 12.dp, bottom = 4.dp), style = Fresco.type.secondary)
-            for (b in list) {
-                val selected = b.id == state.activeBrushId
-                Box(
-                    Modifier.fillMaxWidth().height(36.dp)
-                        .clickable(interactionSource = null, indication = null, role = Role.Button) { state.selectBrush(b.id); ui.close() }
-                        .padding(horizontal = 16.dp),
-                    contentAlignment = Alignment.CenterStart,
-                ) { FrescoText(b.name, color = if (selected) Fresco.colors.accent else Fresco.colors.text) }
-            }
-        }
     }
 }
 

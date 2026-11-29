@@ -46,7 +46,8 @@ impl Library {
         lib
     }
 
-    fn load_archive(&mut self, path: &Path) -> Result<(), String> {
+    /// Loads one `.pbrush` archive, replacing a preset with the same id.
+    pub fn load_archive(&mut self, path: &Path) -> Result<(), String> {
         let mut zip = zip::ZipArchive::new(std::fs::File::open(path).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
         let mut json = Vec::new();
         zip.by_name("brush.json").map_err(|e| e.to_string())?.read_to_end(&mut json).map_err(|e| e.to_string())?;

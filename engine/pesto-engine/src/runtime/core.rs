@@ -275,6 +275,7 @@ impl Core {
             Command::PickColor { x, y, all_layers } => self.pick_color(x, y, all_layers),
             Command::RenderBrushPreview { id, width, height, size_px, color } => self.brush_preview(id, width, height, size_px, color),
             Command::RenameDocument(name) => self.rename_document(&name),
+            Command::ImportBrushes(path) => self.import_brushes(&path),
             Command::RequestBrushPreset(id) => {
                 let preset = self.library.get(&id);
                 self.events.push(Event::BrushPreset(preset));
@@ -490,7 +491,7 @@ impl Core {
         let mut dynamics = DynamicsEval::new(&preset, &params, 7);
         renderer.begin(&self.gpu, UVec2::new(w, h), mode, 1.0, false);
         let margin = (size_px * 0.6).min(w as f32 * 0.2);
-        let amp = (h as f32 / 2.0 - size_px * 0.6).max(0.0) * 0.8;
+        let amp = (h as f32 / 2.0 - size_px * 0.6).max(0.0) * 0.45;
         let n = 48;
         let mut dabs = Vec::new();
         for i in 0..=n {
@@ -515,6 +516,31 @@ impl Core {
         if image::DynamicImage::ImageRgba8(img).write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).is_ok() {
             self.events.push(Event::BrushPreview { id, png });
         }
+    }
+
+    fn import_brushes(&mut self, path: &Path) {
+        self.commit_stroke();
+        let source = match &self.config.brushes_dir {
+            Some(dir) => {
+                let Some(name) = path.file_name() else { return };
+                let dest = dir.join(name);
+                if dest != path {
+                    if let Err(e) = std::fs::copy(path, &dest) {
+                        return self.error(format!("cannot copy brush: {e}"));
+                    }
+                }
+                dest
+            }
+            None => path.to_path_buf(),
+        };
+        if let Err(e) = self.library.load_archive(&source) {
+            return self.error(format!("cannot read brush file: {e}"));
+        }
+        // New tip and grain images: rebuild the atlases.
+        self.renderer = StrokeRenderer::new(&self.gpu, atlas_for(&self.gpu, &self.library));
+        self.predictor = StrokeRenderer::new(&self.gpu, atlas_for(&self.gpu, &self.library));
+        self.preview = None;
+        self.handle(Command::RequestBrushes);
     }
 
     fn rename_document(&mut self, name: &str) {

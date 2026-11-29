@@ -43,7 +43,7 @@ fun main() = application {
     val home = File(System.getProperty("user.home"), "Pesto")
     val store = remember { DocumentStore(File(home, "Documents")) }
     val engine = remember { NativeEngine(EngineConfig(cacheDir = File(home, "cache").path, brushesDir = brushesDir())) }
-    val model = remember { AppModel(engine) }
+    val model = remember { AppModel(engine, pesto.platform.DesktopSettingsStore()) }
     val windowState = remember { WindowState(width = 1400.dp, height = 900.dp) }
     var spaceHeld = false
     var rHeld = false
@@ -100,6 +100,13 @@ fun main() = application {
                 pickImage = { onPicked ->
                     val dialog = FileDialog(window, "Import image", FileDialog.LOAD).apply {
                         setFilenameFilter { _, name -> name.lowercase().let { it.endsWith(".png") || it.endsWith(".jpg") || it.endsWith(".jpeg") } }
+                        isVisible = true
+                    }
+                    dialog.file?.let { onPicked(File(dialog.directory, it).path) }
+                },
+                pickBrushFile = { onPicked ->
+                    val dialog = FileDialog(window, "Add brushes", FileDialog.LOAD).apply {
+                        setFilenameFilter { _, name -> name.lowercase().endsWith(".pbrush") }
                         isVisible = true
                     }
                     dialog.file?.let { onPicked(File(dialog.directory, it).path) }
