@@ -21,6 +21,8 @@ pub struct LayerView<'a> {
     pub opacity: f32,
 }
 
+const TILE_EXTENT: wgpu::Extent3d = wgpu::Extent3d { width: TILE, height: TILE, depth_or_array_layers: 1 };
+
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct TileDraw {
@@ -52,6 +54,7 @@ pub struct Compositor {
     merge: MergePipeline,
     scratch_in: wgpu::Texture,
     scratch_in_view: wgpu::TextureView,
+    scratch_out: wgpu::Texture,
     scratch_out_view: wgpu::TextureView,
     blank_view: wgpu::TextureView,
     rendered_last: usize,
@@ -114,8 +117,8 @@ impl Compositor {
         let usage_in = wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST;
         let scratch_in = tile_tex(gpu, "composite scratch in", usage_in);
         let scratch_in_view = scratch_in.create_view(&Default::default());
-        let scratch_out_view = tile_tex(gpu, "composite scratch out", wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT)
-            .create_view(&Default::default());
+        let scratch_out = tile_tex(gpu, "composite scratch out", wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC);
+        let scratch_out_view = scratch_out.create_view(&Default::default());
         let blank_view = tile_tex(gpu, "transparent tile", wgpu::TextureUsages::TEXTURE_BINDING).create_view(&Default::default());
 
         Self {
@@ -139,6 +142,7 @@ impl Compositor {
             merge: MergePipeline::new(gpu, LAYER_FORMAT),
             scratch_in,
             scratch_in_view,
+            scratch_out,
             scratch_out_view,
             blank_view,
             rendered_last: 0,
@@ -218,7 +222,7 @@ impl Compositor {
     }
 
     /// Recomputes dirty tiles (and the live stroke's tiles) and their mips.
-    pub fn render(&mut self, gpu: &GpuContext, layers: &[LayerView], live: Option<&StrokeRenderer>) {
+    pub fn render(&mut self, gpu: &GpuContext, layers: &[LayerView], live: &[&StrokeRenderer]) {
         let all = TileGrid::new(LAYER_FORMAT, self.canvas);
         let full = all.canvas_rect();
         if self.all_dirty {
@@ -227,7 +231,7 @@ impl Compositor {
             self.cache_dirty.extend(keys);
             self.all_dirty = false;
         }
-        let stroke_tiles = live.map(|s| s.touched_tiles()).unwrap_or_default();
+        let stroke_tiles: HashSet<TileKey> = live.iter().flat_map(|s| s.touched_tiles()).collect();
         let mut todo: HashSet<TileKey> = std::mem::take(&mut self.dirty);
         todo.extend(stroke_tiles.iter().copied());
         todo.extend(self.last_stroke.drain());
@@ -252,20 +256,24 @@ impl Compositor {
         let mut union: Option<IRect> = None;
         for &key in &keys {
             let active_layer = layers.get(active);
-            // Active layer merged with the live stroke, if this tile has one.
-            let mut active_src = active_layer.and_then(|l| l.tiles.get(key)).map(|t| &t.view);
-            if let (Some(s), Some(stroke_view)) = (live, live.and_then(|s| s.stroke_view(key))) {
-                let has_active = active_layer.and_then(|l| l.tiles.get(key));
-                if let Some(t) = has_active {
-                    enc.copy_texture_to_texture(
-                        t.texture.as_image_copy(),
-                        self.scratch_in.as_image_copy(),
-                        wgpu::Extent3d { width: TILE, height: TILE, depth_or_array_layers: 1 },
-                    );
-                }
+            // Active layer merged with each live stroke (committed, then predicted) on this tile.
+            let active_tile = active_layer.and_then(|l| l.tiles.get(key));
+            let mut active_src = active_tile.map(|t| &t.view);
+            let mut have_scratch_out = false;
+            for s in live {
+                let Some(stroke_view) = s.stroke_view(key) else { continue };
+                let input = if have_scratch_out {
+                    enc.copy_texture_to_texture(self.scratch_out.as_image_copy(), self.scratch_in.as_image_copy(), TILE_EXTENT);
+                    &self.scratch_in_view
+                } else if let Some(t) = active_tile {
+                    enc.copy_texture_to_texture(t.texture.as_image_copy(), self.scratch_in.as_image_copy(), TILE_EXTENT);
+                    &self.scratch_in_view
+                } else {
+                    &self.blank_view
+                };
                 // The merge pass overwrites every pixel of scratch_out.
-                let input = if has_active.is_some() { &self.scratch_in_view } else { &self.blank_view };
                 self.merge.encode(gpu, &mut enc, input, stroke_view, &self.scratch_out_view, merge_mode(s.mode()), s.opacity(), s.alpha_lock());
+                have_scratch_out = true;
                 active_src = Some(&self.scratch_out_view);
             }
 

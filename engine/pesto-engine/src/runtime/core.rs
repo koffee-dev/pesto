@@ -1,0 +1,705 @@
+//! The engine state machine: handles one command at a time on the render thread. `Engine` wraps it
+//! in a thread; replay and tests drive it directly.
+
+use super::commands::{Command, EngineConfig, Event, LayerCommand, LayerInfo};
+use crate::brush::library::Library;
+use crate::brush::{DabBlend, DabParams, DynamicsEval, StrokeParams, TipShape};
+use crate::doc::file::{self, FileError};
+use crate::doc::journal::{ActionKind, Journal, JournalWriter, RawEntry};
+use crate::doc::undo::{capture_tiles, UndoRecord, UndoStack};
+use crate::doc::{Document, LayerId};
+use crate::geom::{IRect, ViewTransform};
+use crate::gpu::composite::{Compositor, LayerView};
+use crate::gpu::readback::read_texture_rgba8;
+use crate::gpu::view::{Background, ViewRenderer};
+use crate::gpu::{GpuContext, TileKey};
+use crate::input::{InputSample, StrokePhase, ToolKind};
+use crate::pressure::{PressureCurve, PressureLut, PressurePreset};
+use crate::record::{is_recorded, Recording};
+use crate::stroke::{StrokeBuilder, StrokeSettings};
+use crate::stroke_render::{StrokeRenderer, TextureRef, TipAtlas, TipRef};
+use glam::{IVec2, UVec2, Vec2};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
+
+/// Undo data kept in memory before older strokes spill to disk.
+pub const UNDO_BUDGET_BYTES: usize = 512 << 20;
+/// Colour around the canvas (premultiplied). Restyled in the Fresco UI project.
+pub const CANVAS_SURROUND: [f32; 4] = [0.18, 0.18, 0.19, 1.0];
+/// Journal size estimate per entry beyond its tile bytes.
+const JOURNAL_ENTRY_OVERHEAD: u64 = 1024;
+
+/// The current brush and its slider values.
+#[derive(Clone, Debug, PartialEq)]
+struct BrushState {
+    preset_id: String,
+    size_px: f32,
+    flow: f32,
+    opacity: f32,
+    smoothing: f32,
+}
+
+struct ActiveStroke {
+    builder: StrokeBuilder,
+    dynamics: DynamicsEval,
+    tip: TipRef,
+    texture: Option<TextureRef>,
+    layer: LayerId,
+    predicted: Vec<InputSample>,
+    /// Kept to evaluate predicted dabs without disturbing `dynamics`.
+    preset: crate::brush::BrushPreset,
+    params: StrokeParams,
+    seed: u64,
+}
+
+struct DocState {
+    doc: Document,
+    path: PathBuf,
+    undo: UndoStack,
+    journal: JournalWriter,
+    journal_estimate: u64,
+    compositor: Compositor,
+}
+
+/// Where frames go.
+pub enum Target {
+    Offscreen { texture: wgpu::Texture, size: UVec2, frame: Arc<Mutex<Option<Vec<u32>>>> },
+    Surface { surface: wgpu::Surface<'static>, config: wgpu::SurfaceConfiguration },
+}
+
+pub struct Core {
+    gpu: Arc<GpuContext>,
+    config: EngineConfig,
+    events: Vec<Event>,
+    doc: Option<DocState>,
+    library: Library,
+    renderer: StrokeRenderer,
+    predictor: StrokeRenderer,
+    brush: BrushState,
+    color: [f32; 4],
+    eraser: bool,
+    lut: PressureLut,
+    pressure_points: Vec<[f32; 2]>,
+    fixed_pressure: f32,
+    stroke: Option<ActiveStroke>,
+    rejected: bool,
+    next_seed: u64,
+    view: ViewTransform,
+    view_from_user: bool,
+    target: Option<Target>,
+    view_renderer: Option<(wgpu::TextureFormat, ViewRenderer)>,
+    recording: Option<Recording>,
+    newest_input_ns: i64,
+}
+
+fn atlas_for(gpu: &GpuContext, lib: &Library) -> TipAtlas {
+    TipAtlas::new(gpu, &lib.tips, &lib.grains)
+}
+
+impl Core {
+    pub fn new(gpu: Arc<GpuContext>, config: EngineConfig) -> Self {
+        let library = Library::builtin();
+        let renderer = StrokeRenderer::new(&gpu, atlas_for(&gpu, &library));
+        let predictor = StrokeRenderer::new(&gpu, atlas_for(&gpu, &library));
+        let medium = PressureCurve::preset(PressurePreset::Medium);
+        Self {
+            config,
+            events: Vec::new(),
+            doc: None,
+            renderer,
+            predictor,
+            brush: BrushState { preset_id: crate::brush::library::BUILTIN_ROUND.into(), size_px: 12.0, flow: 1.0, opacity: 1.0, smoothing: 30.0 },
+            color: [0.0, 0.0, 0.0, 1.0],
+            eraser: false,
+            lut: medium.bake(),
+            pressure_points: medium.points.iter().map(|p| [p.x, p.y]).collect(),
+            fixed_pressure: 1.0,
+            stroke: None,
+            rejected: false,
+            next_seed: 1,
+            view: ViewTransform::default(),
+            view_from_user: false,
+            target: None,
+            view_renderer: None,
+            recording: None,
+            newest_input_ns: 0,
+            library,
+            gpu,
+        }
+    }
+
+    pub fn gpu(&self) -> &Arc<GpuContext> {
+        &self.gpu
+    }
+
+    pub fn document(&self) -> Option<&Document> {
+        self.doc.as_ref().map(|d| &d.doc)
+    }
+
+    pub fn take_events(&mut self) -> Vec<Event> {
+        std::mem::take(&mut self.events)
+    }
+
+    pub fn library(&self) -> &Library {
+        &self.library
+    }
+
+    fn error(&mut self, e: impl std::fmt::Display) {
+        self.events.push(Event::Error(e.to_string()));
+    }
+
+    // ---- targets -------------------------------------------------------------------------
+
+    pub fn attach_offscreen(&mut self, size: UVec2, frame: Arc<Mutex<Option<Vec<u32>>>>) {
+        let size = size.max(UVec2::ONE);
+        let texture = self.gpu.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("offscreen target"),
+            size: wgpu::Extent3d { width: size.x, height: size.y, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        self.target = Some(Target::Offscreen { texture, size, frame });
+        self.fit_view_if_default();
+    }
+
+    pub fn attach_surface(&mut self, surface: wgpu::Surface<'static>, size: UVec2) {
+        let size = size.max(UVec2::ONE);
+        let caps = surface.get_capabilities(&self.gpu.adapter);
+        // Prefer a non-sRGB format: canvas values are already sRGB-encoded.
+        let format = caps.formats.iter().copied().find(|f| !f.is_srgb()).unwrap_or(caps.formats[0]);
+        let present_mode = if caps.present_modes.contains(&wgpu::PresentMode::Mailbox) { wgpu::PresentMode::Mailbox } else { wgpu::PresentMode::Fifo };
+        let config = wgpu::SurfaceConfiguration {
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            format,
+            width: size.x,
+            height: size.y,
+            present_mode,
+            desired_maximum_frame_latency: 1,
+            alpha_mode: caps.alpha_modes[0],
+            view_formats: vec![format.remove_srgb_suffix()],
+            color_space: wgpu::SurfaceColorSpace::Auto,
+        };
+        surface.configure(&self.gpu.device, &config);
+        self.target = Some(Target::Surface { surface, config });
+        self.fit_view_if_default();
+    }
+
+    pub fn resize(&mut self, size: UVec2) {
+        let size = size.max(UVec2::ONE);
+        match self.target.take() {
+            Some(Target::Offscreen { frame, .. }) => self.attach_offscreen(size, frame),
+            Some(Target::Surface { surface, mut config }) => {
+                config.width = size.x;
+                config.height = size.y;
+                surface.configure(&self.gpu.device, &config);
+                self.target = Some(Target::Surface { surface, config });
+            }
+            None => {}
+        }
+    }
+
+    pub fn detach(&mut self) {
+        self.target = None;
+    }
+
+    fn viewport(&self) -> Option<UVec2> {
+        match &self.target {
+            Some(Target::Offscreen { size, .. }) => Some(*size),
+            Some(Target::Surface { config, .. }) => Some(UVec2::new(config.width, config.height)),
+            None => None,
+        }
+    }
+
+    fn fit_view_if_default(&mut self) {
+        if self.view_from_user {
+            return;
+        }
+        if let (Some(vp), Some(d)) = (self.viewport(), &self.doc) {
+            self.view = ViewTransform::fit(d.doc.size.as_vec2(), vp.as_vec2());
+        }
+    }
+
+    // ---- commands ------------------------------------------------------------------------
+
+    pub fn handle(&mut self, cmd: Command) {
+        if let Some(r) = &mut self.recording {
+            if is_recorded(&cmd) {
+                r.push(cmd.clone());
+            }
+        }
+        match cmd {
+            Command::Stroke { phase, tool, samples, predicted } => self.stroke(phase, tool, &samples, predicted),
+            Command::SetBrush { preset_id, size_px, flow, opacity, smoothing } => {
+                self.brush = BrushState { preset_id, size_px, flow, opacity, smoothing };
+            }
+            Command::SetColor(c) => self.color = c,
+            Command::SetEraser(on) => self.eraser = on,
+            Command::SetPressureCurve(points) => {
+                self.lut = PressureCurve { points: points.iter().map(|p| Vec2::new(p[0], p[1])).collect() }.bake();
+                self.pressure_points = points;
+            }
+            Command::SetFixedPressure(p) => self.fixed_pressure = p.clamp(0.0, 1.0),
+            Command::View(v) => {
+                self.view = v;
+                self.view_from_user = true;
+            }
+            Command::Layer(lc) => self.layer_command(lc),
+            Command::Undo => self.undo_redo(true),
+            Command::Redo => self.undo_redo(false),
+            Command::NewDocument { size, dpi, path } => self.new_document(size, dpi, path),
+            Command::Open(path) => self.open(&path),
+            Command::Save => self.save(),
+            Command::ExportPng(path) => self.export_png(&path),
+            Command::ImportImage(bytes) => self.import_image(&bytes),
+            Command::RequestThumbnail { layer, max } => self.thumbnail(layer, max),
+            Command::Background => {
+                self.commit_stroke();
+                self.save();
+            }
+            Command::Foreground => {}
+            Command::SurfaceLost => {
+                self.commit_stroke();
+                self.detach();
+            }
+            Command::StartRecording => self.start_recording(),
+            Command::StopRecording(path) => {
+                if let Some(r) = self.recording.take() {
+                    if let Err(e) = r.save(&path) {
+                        self.error(e);
+                    }
+                }
+            }
+            Command::RequestFrame { vsync_ns } => self.frame(vsync_ns),
+        }
+    }
+
+    fn start_recording(&mut self) {
+        let Some(d) = &self.doc else { return };
+        let mut r = Recording::new(d.doc.size);
+        let b = self.brush.clone();
+        r.push(Command::SetBrush { preset_id: b.preset_id, size_px: b.size_px, flow: b.flow, opacity: b.opacity, smoothing: b.smoothing });
+        r.push(Command::SetColor(self.color));
+        r.push(Command::SetEraser(self.eraser));
+        r.push(Command::SetPressureCurve(self.pressure_points.clone()));
+        r.push(Command::SetFixedPressure(self.fixed_pressure));
+        self.recording = Some(r);
+    }
+
+    // ---- documents -----------------------------------------------------------------------
+
+    fn journal_path(path: &Path) -> PathBuf {
+        path.with_extension("journal")
+    }
+
+    fn install_document(&mut self, doc: Document, path: PathBuf) -> Result<(), FileError> {
+        self.stroke = None;
+        let journal = JournalWriter::spawn(&Self::journal_path(&path))?;
+        let compositor = Compositor::new(&self.gpu, doc.size);
+        let undo = UndoStack::new(UNDO_BUDGET_BYTES, Some(self.config.cache_dir.join("undo")));
+        self.events.push(Event::DocumentOpened { size: doc.size, dpi: doc.dpi, path: path.clone() });
+        self.doc = Some(DocState { doc, path, undo, journal, journal_estimate: 0, compositor });
+        self.view_from_user = false;
+        self.fit_view_if_default();
+        self.emit_layers();
+        self.emit_undo_state();
+        Ok(())
+    }
+
+    fn new_document(&mut self, size: UVec2, dpi: f32, path: PathBuf) {
+        let doc = Document::new(size, dpi);
+        let _ = std::fs::remove_file(Self::journal_path(&path));
+        if let Err(e) = self.install_document(doc, path) {
+            return self.error(e);
+        }
+        // The file exists from the start so the journal always has a base to replay onto.
+        self.save();
+    }
+
+    fn open(&mut self, path: &Path) {
+        let mut doc = match file::load(&self.gpu, path) {
+            Ok(d) => d,
+            Err(e) => return self.error(e),
+        };
+        let jpath = Self::journal_path(path);
+        let recovered = match Journal::replay(&jpath, &mut doc, &self.gpu) {
+            Ok(n) => n,
+            Err(e) => {
+                self.error(e);
+                0
+            }
+        };
+        if let Err(e) = self.install_document(doc, path.to_path_buf()) {
+            return self.error(e);
+        }
+        if recovered > 0 {
+            self.events.push(Event::Recovered { entries: recovered });
+            // Fold the recovered entries into the file.
+            self.save();
+        }
+    }
+
+    fn save(&mut self) {
+        let Some(d) = &mut self.doc else { return };
+        if let Some(e) = d.journal.flush() {
+            self.events.push(Event::Error(format!("journal: {e}")));
+        }
+        match file::save(&d.doc, &self.gpu, &d.path) {
+            Ok(()) => {
+                if let Err(e) = d.journal.truncate() {
+                    self.events.push(Event::Error(format!("journal: {e}")));
+                }
+                d.journal_estimate = 0;
+                self.events.push(Event::Saved { path: d.path.clone() });
+            }
+            Err(e) => self.events.push(Event::Error(e.to_string())),
+        }
+    }
+
+    fn export_png(&mut self, path: &Path) {
+        let Some(d) = &self.doc else { return };
+        match file::export_png(&d.doc, &self.gpu, path) {
+            Ok(()) => self.events.push(Event::Exported { path: path.to_path_buf() }),
+            Err(e) => self.error(e),
+        }
+    }
+
+    fn import_image(&mut self, bytes: &[u8]) {
+        let Some(d) = &mut self.doc else { return };
+        let index = d.doc.active_index() + 1;
+        match file::import_image(&mut d.doc, &self.gpu, bytes) {
+            Ok(id) => {
+                d.doc.active = id;
+                d.undo.push(UndoRecord::AddLayer { id, index, layer: None });
+                d.compositor.invalidate_all();
+                let tiles: Vec<_> = d.doc.layer(id).and_then(|l| l.pixels.as_ref()).map(|g| g.keys().map(|k| (id, *k)).collect()).unwrap_or_default();
+                self.journal(ActionKind::Import, &tiles);
+                self.emit_layers();
+                self.emit_undo_state();
+            }
+            Err(e) => self.error(e),
+        }
+    }
+
+    fn thumbnail(&mut self, layer: LayerId, max: u32) {
+        let Some(d) = &self.doc else { return };
+        let Some(grid) = d.doc.layer(layer).and_then(|l| l.pixels.as_ref()) else { return };
+        let size = d.doc.size;
+        let mut px = grid.read_rgba8(&self.gpu, IRect { min: IVec2::ZERO, max: size.as_ivec2() });
+        // Un-premultiply for display.
+        for p in px.chunks_exact_mut(4) {
+            let a = p[3] as u32;
+            if a > 0 && a < 255 {
+                for c in &mut p[..3] {
+                    *c = ((*c as u32 * 255 + a / 2) / a).min(255) as u8;
+                }
+            }
+        }
+        let Some(img) = image::RgbaImage::from_raw(size.x, size.y, px) else { return };
+        let scale = (max.max(1) as f32 / size.max_element() as f32).min(1.0);
+        let (w, h) = (((size.x as f32 * scale) as u32).max(1), ((size.y as f32 * scale) as u32).max(1));
+        let t = image::imageops::thumbnail(&img, w, h);
+        let mut png = Vec::new();
+        if image::DynamicImage::ImageRgba8(t).write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).is_ok() {
+            self.events.push(Event::Thumbnail { layer, png });
+        }
+    }
+
+    /// Queues a journal entry (state after the action) and compacts when the journal is large.
+    fn journal(&mut self, action: ActionKind, tiles: &[(LayerId, TileKey)]) {
+        let Some(d) = &mut self.doc else { return };
+        let raw = RawEntry::capture(&d.doc, &self.gpu, action, tiles);
+        let bytes: u64 = raw.tiles.iter().map(|t| t.2.as_ref().map_or(0, |b| b.len() as u64)).sum();
+        // Fast PNG compression roughly halves tile data.
+        d.journal_estimate += bytes / 2 + JOURNAL_ENTRY_OVERHEAD;
+        d.journal.append(raw);
+        if d.journal_estimate > self.config.journal_limit_bytes {
+            self.save();
+        }
+    }
+
+    fn emit_layers(&mut self) {
+        let Some(d) = &self.doc else { return };
+        let layers = d.doc.layers.iter().map(|l| LayerInfo { id: l.id, kind: l.kind, props: l.props.clone() }).collect();
+        self.events.push(Event::LayersChanged { layers, active: d.doc.active });
+    }
+
+    fn emit_undo_state(&mut self) {
+        let Some(d) = &self.doc else { return };
+        self.events.push(Event::UndoState { can_undo: d.undo.can_undo(), can_redo: d.undo.can_redo() });
+    }
+
+    // ---- layers and undo -----------------------------------------------------------------
+
+    fn layer_command(&mut self, lc: LayerCommand) {
+        self.commit_stroke();
+        let Some(d) = &mut self.doc else { return };
+        let mut tiles = Vec::new();
+        let action = match lc {
+            LayerCommand::Add => {
+                let index = d.doc.active_index() + 1;
+                match d.doc.add_layer(d.doc.active) {
+                    Ok(id) => {
+                        d.doc.active = id;
+                        d.undo.push(UndoRecord::AddLayer { id, index, layer: None });
+                        ActionKind::LayerAdd
+                    }
+                    Err(e) => return self.error(e),
+                }
+            }
+            LayerCommand::Delete { id } => match d.doc.delete_layer(id) {
+                Ok((index, layer)) => {
+                    d.undo.push(UndoRecord::DeleteLayer { index, layer: Some(layer) });
+                    ActionKind::LayerDelete
+                }
+                Err(e) => return self.error(e),
+            },
+            LayerCommand::Move { id, to } => {
+                let Some(from) = d.doc.index_of(id) else { return };
+                if d.doc.move_layer(id, to).is_err() || from == to {
+                    return;
+                }
+                let to = d.doc.index_of(id).unwrap_or(to);
+                d.undo.push(UndoRecord::MoveLayer { id, from, to });
+                ActionKind::LayerMove
+            }
+            LayerCommand::SetProps { id, props } => match d.doc.set_props(id, props) {
+                Ok(old) => {
+                    d.undo.push(UndoRecord::Props { id, props: old });
+                    ActionKind::LayerProps
+                }
+                Err(e) => return self.error(e),
+            },
+            LayerCommand::SetActive { id } => {
+                if d.doc.index_of(id).is_some() {
+                    d.doc.active = id;
+                }
+                d.compositor.set_active(d.doc.active_index());
+                return self.emit_layers();
+            }
+            LayerCommand::Clear { id } => {
+                let Some(grid) = d.doc.layer_mut(id).and_then(|l| l.pixels.as_mut()) else { return };
+                let keys: Vec<TileKey> = grid.keys().copied().collect();
+                let before = capture_tiles(&self.gpu, grid, keys.iter().copied());
+                grid.clear();
+                d.undo.push(UndoRecord::Pixels { layer: id, tiles: before });
+                d.compositor.invalidate(keys.iter().copied());
+                tiles = keys.into_iter().map(|k| (id, k)).collect();
+                ActionKind::LayerClear
+            }
+        };
+        d.compositor.invalidate_all();
+        self.journal(action, &tiles);
+        self.emit_layers();
+        self.emit_undo_state();
+    }
+
+    fn undo_redo(&mut self, undo: bool) {
+        self.commit_stroke();
+        let Some(d) = &mut self.doc else { return };
+        let changed = if undo { d.undo.undo(&mut d.doc, &self.gpu) } else { d.undo.redo(&mut d.doc, &self.gpu) };
+        let Some(changed) = changed else { return };
+        if changed.structure || changed.tiles.is_empty() {
+            d.compositor.invalidate_all();
+        } else {
+            d.compositor.invalidate(changed.tiles.iter().map(|(_, k)| *k));
+        }
+        self.journal(if undo { ActionKind::Undo } else { ActionKind::Redo }, &changed.tiles);
+        self.emit_layers();
+        self.emit_undo_state();
+    }
+
+    // ---- strokes -------------------------------------------------------------------------
+
+    fn stroke(&mut self, phase: StrokePhase, tool: ToolKind, samples: &[InputSample], predicted: Vec<InputSample>) {
+        if let Some(t) = samples.last() {
+            self.newest_input_ns = self.newest_input_ns.max(t.time_ns);
+        }
+        match phase {
+            StrokePhase::Down => {
+                self.commit_stroke();
+                self.rejected = false;
+                if !self.begin_stroke(tool) {
+                    self.rejected = true;
+                    return;
+                }
+                self.add_samples(samples, predicted);
+            }
+            StrokePhase::Move => {
+                if !self.rejected {
+                    self.add_samples(samples, predicted);
+                }
+            }
+            StrokePhase::Up => {
+                if !self.rejected {
+                    self.add_samples(samples, Vec::new());
+                    self.commit_stroke();
+                }
+                self.rejected = false;
+            }
+            StrokePhase::Cancel => {
+                self.renderer.cancel();
+                self.predictor.cancel();
+                self.stroke = None;
+                self.rejected = false;
+            }
+        }
+    }
+
+    fn begin_stroke(&mut self, tool: ToolKind) -> bool {
+        let Some(d) = &self.doc else { return false };
+        let layer = d.doc.active;
+        if let Err(reason) = d.doc.can_paint(layer) {
+            self.events.push(Event::StrokeRejected { reason });
+            return false;
+        }
+        let alpha_lock = d.doc.layer(layer).is_some_and(|l| l.props.alpha_lock);
+        let preset = self.library.get(&self.brush.preset_id);
+        let erase = self.eraser || tool == ToolKind::StylusEraser;
+        let mode = if erase { DabBlend::Erase } else { preset.dab_blend };
+        let params = StrokeParams { size_px: self.brush.size_px, flow: self.brush.flow, opacity: self.brush.opacity, color: self.color };
+        let seed = self.next_seed;
+        self.next_seed += 1;
+        let spacing_eval = Arc::new(DynamicsEval::new(&preset, &params, seed));
+        let settings = StrokeSettings {
+            smoothing: self.brush.smoothing,
+            spacing_frac: preset.spacing,
+            base_diameter: self.brush.size_px,
+            fixed_pressure: matches!(tool, ToolKind::Mouse | ToolKind::Finger).then_some(self.fixed_pressure),
+        };
+        let mut builder = StrokeBuilder::new(settings, &self.lut);
+        builder.set_diameter_fn(Arc::new(move |p| spacing_eval.diameter_at(p)));
+        let atlas = self.renderer.atlas();
+        let tip = match &preset.tip {
+            TipShape::Round { hardness } => TipRef::Round { hardness: *hardness },
+            TipShape::Bitmap { image } => match atlas.tip_index(image) {
+                Some(index) => TipRef::Bitmap { index, flip_x: preset.flip_x, flip_y: preset.flip_y },
+                None => TipRef::Round { hardness: 1.0 },
+            },
+        };
+        let texture = preset.texture.as_ref().and_then(|t| {
+            atlas.grain_index(&t.grain).map(|index| TextureRef { index, scale: t.scale, brightness: t.brightness, contrast: t.contrast, mode: t.mode })
+        });
+        self.renderer.begin(&self.gpu, d.doc.size, mode, self.brush.opacity, alpha_lock);
+        self.stroke = Some(ActiveStroke {
+            builder,
+            dynamics: DynamicsEval::new(&preset, &params, seed),
+            tip,
+            texture,
+            layer,
+            predicted: Vec::new(),
+            preset,
+            params,
+            seed,
+        });
+        true
+    }
+
+    fn add_samples(&mut self, samples: &[InputSample], predicted: Vec<InputSample>) {
+        let Some(s) = &mut self.stroke else { return };
+        let mut dabs: Vec<DabParams> = Vec::new();
+        for sample in samples {
+            for p in s.builder.push(*sample) {
+                dabs.extend(s.dynamics.eval(&p));
+            }
+        }
+        s.predicted = predicted;
+        self.renderer.add_dabs(&self.gpu, &dabs, s.tip, s.texture);
+    }
+
+    /// Pen-up (or forced end): finishes the stroke, merges it into its layer, records undo and
+    /// journal entries.
+    fn commit_stroke(&mut self) {
+        let Some(mut s) = self.stroke.take() else { return };
+        let mut dabs = Vec::new();
+        for p in s.builder.finish() {
+            dabs.extend(s.dynamics.eval(&p));
+        }
+        self.renderer.add_dabs(&self.gpu, &dabs, s.tip, s.texture);
+        self.predictor.cancel();
+        let Some(d) = &mut self.doc else { return self.renderer.cancel() };
+        let Some(grid) = d.doc.layer_mut(s.layer).and_then(|l| l.pixels.as_mut()) else { return self.renderer.cancel() };
+        let touched: Vec<TileKey> = self.renderer.touched_tiles().into_iter().collect();
+        if touched.is_empty() {
+            return;
+        }
+        let before = capture_tiles(&self.gpu, grid, touched.iter().copied());
+        self.renderer.merge_into(&self.gpu, grid);
+        d.undo.push(UndoRecord::Pixels { layer: s.layer, tiles: before });
+        d.compositor.invalidate_active(touched.iter().copied());
+        let tiles: Vec<_> = touched.into_iter().map(|k| (s.layer, k)).collect();
+        self.journal(ActionKind::Stroke, &tiles);
+        self.emit_undo_state();
+    }
+
+    // ---- frames --------------------------------------------------------------------------
+
+    fn frame(&mut self, vsync_ns: i64) {
+        let started = Instant::now();
+        let Some(d) = &mut self.doc else { return };
+        // Predicted tail: a throwaway stroke buffer redrawn every frame.
+        self.predictor.cancel();
+        if let Some(s) = &self.stroke {
+            if !s.predicted.is_empty() {
+                let mut eval = DynamicsEval::new(&s.preset, &s.params, s.seed ^ 0x9E37_79B9_7F4A_7C15);
+                let dabs: Vec<DabParams> = s.builder.predict(&s.predicted).iter().flat_map(|p| eval.eval(p)).collect();
+                self.predictor.begin(&self.gpu, d.doc.size, self.renderer.mode(), self.renderer.opacity(), self.renderer.alpha_lock());
+                self.predictor.add_dabs(&self.gpu, &dabs, s.tip, s.texture);
+            }
+        }
+        d.compositor.set_active(d.doc.active_index());
+        let views: Vec<LayerView> = d
+            .doc
+            .layers
+            .iter()
+            .filter_map(|l| l.pixels.as_ref().map(|p| LayerView { tiles: p, visible: l.props.visible, opacity: l.props.opacity }))
+            .collect();
+        let mut live: Vec<&StrokeRenderer> = Vec::new();
+        if self.stroke.is_some() {
+            live.push(&self.renderer);
+            live.push(&self.predictor);
+        }
+        d.compositor.render(&self.gpu, &views, &live);
+        let bg = d.doc.background;
+        let background = Background::Color([bg[0] * bg[3], bg[1] * bg[3], bg[2] * bg[3], bg[3]]);
+
+        let gpu = self.gpu.clone();
+        let (Some(target), Some(viewport)) = (self.target.as_ref(), self.viewport()) else { return };
+        let format = match target {
+            Target::Offscreen { .. } => wgpu::TextureFormat::Rgba8Unorm,
+            Target::Surface { config, .. } => config.format.remove_srgb_suffix(),
+        };
+        if self.view_renderer.as_ref().map(|(f, _)| *f) != Some(format) {
+            self.view_renderer = Some((format, ViewRenderer::new(&gpu, format)));
+        }
+        let vr = &mut self.view_renderer.as_mut().expect("created above").1;
+        let compositor = &self.doc.as_ref().expect("checked above").compositor;
+        match target {
+            Target::Offscreen { texture, size, frame } => {
+                vr.draw(&gpu, &texture.create_view(&Default::default()), viewport, compositor, &self.view, background, CANVAS_SURROUND);
+                let rgba = read_texture_rgba8(&gpu, texture, IRect { min: IVec2::ZERO, max: size.as_ivec2() });
+                let argb = rgba.chunks_exact(4).map(|p| (p[3] as u32) << 24 | (p[0] as u32) << 16 | (p[1] as u32) << 8 | p[2] as u32).collect();
+                *frame.lock().expect("frame lock") = Some(argb);
+            }
+            Target::Surface { surface, config } => {
+                let tex = match surface.get_current_texture() {
+                    wgpu::CurrentSurfaceTexture::Success(t) | wgpu::CurrentSurfaceTexture::Suboptimal(t) => t,
+                    _ => {
+                        surface.configure(&gpu.device, config);
+                        return;
+                    }
+                };
+                let view = tex.texture.create_view(&wgpu::TextureViewDescriptor { format: Some(format), ..Default::default() });
+                vr.draw(&gpu, &view, viewport, compositor, &self.view, background, CANVAS_SURROUND);
+                gpu.queue.present(tex);
+            }
+        }
+        let frame_ms = started.elapsed().as_secs_f32() * 1000.0;
+        let input_ms = if self.newest_input_ns > 0 { (vsync_ns - self.newest_input_ns) as f32 / 1e6 + frame_ms } else { 0.0 };
+        self.events.push(Event::FrameStats { input_to_present_ms: input_ms.max(0.0), frame_ms });
+    }
+}

@@ -185,7 +185,7 @@ pub fn flatten(doc: &Document, gpu: &GpuContext) -> Vec<u8> {
         .filter_map(|l| l.pixels.as_ref().map(|p| LayerView { tiles: p, visible: l.props.visible, opacity: l.props.opacity }))
         .collect();
     comp.set_active(0);
-    comp.render(gpu, &views, None);
+    comp.render(gpu, &views, &[]);
     let mut px = read_texture_rgba8(gpu, comp.texture(), IRect { min: IVec2::ZERO, max: doc.size.as_ivec2() });
     let bg = doc.background;
     for p in px.chunks_exact_mut(4) {

@@ -1,0 +1,94 @@
+//! Messages between the UI and the engine. Low-frequency commands also travel as JSON from Kotlin.
+
+use crate::doc::{LayerId, LayerKind, LayerProps, PaintBlock};
+use crate::geom::ViewTransform;
+use crate::input::{InputSample, StrokePhase, ToolKind};
+use glam::UVec2;
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum LayerCommand {
+    /// New pixel layer above the active one; becomes active.
+    Add,
+    Delete { id: LayerId },
+    Move { id: LayerId, to: usize },
+    SetProps { id: LayerId, props: LayerProps },
+    SetActive { id: LayerId },
+    Clear { id: LayerId },
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Command {
+    Stroke { phase: StrokePhase, tool: ToolKind, samples: Vec<InputSample>, predicted: Vec<InputSample> },
+    /// Selects a brush preset and the per-brush slider values.
+    SetBrush { preset_id: String, size_px: f32, flow: f32, opacity: f32, smoothing: f32 },
+    /// Straight RGBA, sRGB-encoded.
+    SetColor([f32; 4]),
+    /// Eraser tool: strokes remove paint with the current brush.
+    SetEraser(bool),
+    /// Pressure curve control points (x, y in 0..1).
+    SetPressureCurve(Vec<[f32; 2]>),
+    /// Pressure used for mouse and finger input.
+    SetFixedPressure(f32),
+    View(ViewTransform),
+    Layer(LayerCommand),
+    Undo,
+    Redo,
+    NewDocument { size: UVec2, dpi: f32, path: PathBuf },
+    Open(PathBuf),
+    Save,
+    ExportPng(PathBuf),
+    ImportImage(Vec<u8>),
+    /// Layer thumbnail as PNG, at most `max` px on its long side.
+    RequestThumbnail { layer: LayerId, max: u32 },
+    /// App went to the background: finish any stroke and save.
+    Background,
+    Foreground,
+    /// The surface is going away: finish any stroke, stop presenting.
+    SurfaceLost,
+    StartRecording,
+    StopRecording(PathBuf),
+    /// Render and present a frame. `vsync_ns` is on the same clock as input timestamps.
+    RequestFrame { vsync_ns: i64 },
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct LayerInfo {
+    pub id: LayerId,
+    pub kind: LayerKind,
+    pub props: LayerProps,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Event {
+    DocumentOpened { size: UVec2, dpi: f32, path: PathBuf },
+    LayersChanged { layers: Vec<LayerInfo>, active: LayerId },
+    Thumbnail { layer: LayerId, png: Vec<u8> },
+    UndoState { can_undo: bool, can_redo: bool },
+    StrokeRejected { reason: PaintBlock },
+    Saved { path: PathBuf },
+    Exported { path: PathBuf },
+    /// Entries recovered from the crash journal when a document was opened.
+    Recovered { entries: usize },
+    FrameStats { input_to_present_ms: f32, frame_ms: f32 },
+    Error(String),
+}
+
+/// Engine start-up configuration.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct EngineConfig {
+    /// Where undo spill files go.
+    pub cache_dir: PathBuf,
+    /// Brush library directory (`*.pbrush`); built-in fallback brush if missing.
+    pub brushes_dir: Option<PathBuf>,
+    /// The journal is folded into the document file once it grows past this many bytes.
+    pub journal_limit_bytes: u64,
+}
+
+impl Default for EngineConfig {
+    fn default() -> Self {
+        Self { cache_dir: std::env::temp_dir().join("pesto"), brushes_dir: None, journal_limit_bytes: 64 << 20 }
+    }
+}

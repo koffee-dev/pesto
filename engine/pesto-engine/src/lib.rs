@@ -6,6 +6,8 @@ pub mod geom;
 pub mod gpu;
 pub mod input;
 pub mod pressure;
+pub mod record;
+pub mod runtime;
 pub mod stroke;
 pub mod stroke_render;
 
@@ -16,12 +18,17 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 #[doc(hidden)]
 pub mod test_support {
     use crate::gpu::GpuContext;
-    use std::sync::OnceLock;
+    use std::sync::{Arc, OnceLock};
 
     /// A shared headless GPU context (falls back to a software adapter).
+    pub fn gpu_arc() -> Arc<GpuContext> {
+        static GPU: OnceLock<Arc<GpuContext>> = OnceLock::new();
+        GPU.get_or_init(|| Arc::new(pollster::block_on(GpuContext::headless()).expect("no GPU adapter, not even a fallback"))).clone()
+    }
+
     pub fn gpu() -> &'static GpuContext {
-        static GPU: OnceLock<GpuContext> = OnceLock::new();
-        GPU.get_or_init(|| pollster::block_on(GpuContext::headless()).expect("no GPU adapter, not even a fallback"))
+        static GPU: OnceLock<Arc<GpuContext>> = OnceLock::new();
+        GPU.get_or_init(gpu_arc)
     }
 
     /// Deterministic tileable value-noise grain (no external assets).

@@ -1,0 +1,150 @@
+use glam::{UVec2, Vec2};
+use pesto_engine::doc::PaintBlock;
+use pesto_engine::input::{InputSample, StrokePhase, ToolKind};
+use pesto_engine::runtime::{Command, Engine, EngineConfig, Event, LayerCommand, SurfaceTarget};
+use std::path::Path;
+
+const SIZE: u32 = 256;
+
+fn start(dir: &Path) -> Engine {
+    let e = Engine::start(EngineConfig { cache_dir: dir.join("cache"), journal_limit_bytes: 64 << 20, ..Default::default() });
+    e.attach(SurfaceTarget::Offscreen { size: UVec2::splat(SIZE) });
+    e.send(Command::NewDocument { size: UVec2::splat(SIZE), dpi: 72.0, path: dir.join("doc.pesto") });
+    e.send(Command::SetBrush { preset_id: "pesto.builtin.round".into(), size_px: 12.0, flow: 1.0, opacity: 1.0, smoothing: 0.0 });
+    e.send(Command::SetColor([0.0, 0.0, 0.0, 1.0]));
+    e
+}
+
+fn s(x: f32, y: f32, t_ms: i64) -> InputSample {
+    InputSample { pos: Vec2::new(x, y), pressure: 0.8, tilt: 0.0, orientation: 0.0, time_ns: t_ms * 1_000_000 }
+}
+
+fn stroke_cmd(phase: StrokePhase, samples: Vec<InputSample>) -> Command {
+    Command::Stroke { phase, tool: ToolKind::Stylus, samples, predicted: vec![] }
+}
+
+/// Draws a horizontal line at `y` from x=20 to x=236.
+fn draw_line(e: &Engine, y: f32, up: bool) {
+    e.send(stroke_cmd(StrokePhase::Down, vec![s(20.0, y, 0)]));
+    let moves: Vec<_> = (1..=24).map(|i| s(20.0 + i as f32 * 9.0, y, i * 4)).collect();
+    e.send(stroke_cmd(StrokePhase::Move, moves));
+    if up {
+        e.send(stroke_cmd(StrokePhase::Up, vec![s(236.0, y, 100)]));
+    }
+}
+
+fn frame(e: &Engine) -> Vec<u32> {
+    e.send(Command::RequestFrame { vsync_ns: 200_000_000 });
+    e.sync();
+    let mut buf = vec![0u32; (SIZE * SIZE) as usize];
+    assert!(e.read_offscreen(&mut buf), "no frame");
+    buf
+}
+
+/// Darkest red channel along a row of the offscreen frame (ARGB), inside the fitted canvas
+/// (the fitted view leaves an 8% margin of surround colour).
+fn darkest_on_row(buf: &[u32], y: u32) -> u32 {
+    (24..SIZE - 24).map(|x| (buf[(y * SIZE + x) as usize] >> 16) & 0xFF).min().unwrap()
+}
+
+fn events(e: &Engine) -> Vec<Event> {
+    e.sync();
+    e.poll_events()
+}
+
+#[test]
+fn engine_draws_stroke_offscreen() {
+    let dir = tempfile::tempdir().unwrap();
+    let e = start(dir.path());
+    let blank = frame(&e);
+    // Fitted view: canvas centre is at the viewport centre.
+    assert_eq!(darkest_on_row(&blank, SIZE / 2), 255, "paper should be white");
+    draw_line(&e, SIZE as f32 / 2.0, true);
+    let painted = frame(&e);
+    assert!(darkest_on_row(&painted, SIZE / 2) < 40, "stroke not visible");
+}
+
+#[test]
+fn live_stroke_is_visible_before_pen_up() {
+    let dir = tempfile::tempdir().unwrap();
+    let e = start(dir.path());
+    draw_line(&e, SIZE as f32 / 2.0, false);
+    assert!(darkest_on_row(&frame(&e), SIZE / 2) < 40);
+}
+
+#[test]
+fn hidden_layer_stroke_emits_rejected() {
+    let dir = tempfile::tempdir().unwrap();
+    let e = start(dir.path());
+    let evs = events(&e);
+    let (layers, _) = evs.iter().rev().find_map(|ev| match ev {
+        Event::LayersChanged { layers, active } => Some((layers.clone(), *active)),
+        _ => None,
+    }).unwrap();
+    let mut props = layers[0].props.clone();
+    props.visible = false;
+    e.send(Command::Layer(LayerCommand::SetProps { id: layers[0].id, props }));
+    draw_line(&e, 100.0, true);
+    assert!(events(&e).contains(&Event::StrokeRejected { reason: PaintBlock::Hidden }));
+}
+
+#[test]
+fn undo_event_state() {
+    let dir = tempfile::tempdir().unwrap();
+    let e = start(dir.path());
+    draw_line(&e, 100.0, true);
+    assert!(events(&e).contains(&Event::UndoState { can_undo: true, can_redo: false }));
+    e.send(Command::Undo);
+    assert!(events(&e).contains(&Event::UndoState { can_undo: false, can_redo: true }));
+    assert_eq!(darkest_on_row(&frame(&e), 128), 255, "undo should remove the stroke");
+}
+
+#[test]
+fn background_mid_stroke_commits_partial_stroke() {
+    let dir = tempfile::tempdir().unwrap();
+    let e = start(dir.path());
+    draw_line(&e, SIZE as f32 / 2.0, false);
+    e.send(Command::Background);
+    let evs = events(&e);
+    assert!(evs.iter().any(|ev| matches!(ev, Event::Saved { .. })), "{evs:?}");
+    assert!(evs.contains(&Event::UndoState { can_undo: true, can_redo: false }));
+    // Moves after the commit belong to no stroke and must not paint or panic.
+    e.send(stroke_cmd(StrokePhase::Move, vec![s(30.0, 30.0, 300)]));
+    e.send(stroke_cmd(StrokePhase::Up, vec![s(31.0, 30.0, 304)]));
+    assert!(darkest_on_row(&frame(&e), SIZE / 2) < 40, "partial stroke lost");
+    drop(e);
+    let e2 = Engine::start(EngineConfig { cache_dir: dir.path().join("cache2"), ..Default::default() });
+    e2.attach(SurfaceTarget::Offscreen { size: UVec2::splat(SIZE) });
+    e2.send(Command::Open(dir.path().join("doc.pesto")));
+    assert!(darkest_on_row(&frame(&e2), SIZE / 2) < 40, "partial stroke not saved");
+}
+
+#[test]
+fn crash_without_save_recovers_from_journal() {
+    let dir = tempfile::tempdir().unwrap();
+    let e = start(dir.path());
+    e.send(Command::Save);
+    draw_line(&e, SIZE as f32 / 2.0, true);
+    e.sync();
+    // Simulated crash: the engine goes away without saving.
+    drop(e);
+    let e2 = Engine::start(EngineConfig { cache_dir: dir.path().join("cache2"), ..Default::default() });
+    e2.attach(SurfaceTarget::Offscreen { size: UVec2::splat(SIZE) });
+    e2.send(Command::Open(dir.path().join("doc.pesto")));
+    assert!(events(&e2).contains(&Event::Recovered { entries: 1 }));
+    assert!(darkest_on_row(&frame(&e2), SIZE / 2) < 40);
+}
+
+#[test]
+fn journal_compacts_over_threshold() {
+    let dir = tempfile::tempdir().unwrap();
+    let e = Engine::start(EngineConfig { cache_dir: dir.path().join("cache"), journal_limit_bytes: 1, ..Default::default() });
+    e.attach(SurfaceTarget::Offscreen { size: UVec2::splat(SIZE) });
+    e.send(Command::NewDocument { size: UVec2::splat(SIZE), dpi: 72.0, path: dir.path().join("doc.pesto") });
+    draw_line(&e, 60.0, true);
+    draw_line(&e, 160.0, true);
+    e.sync();
+    let saves = e.poll_events().iter().filter(|ev| matches!(ev, Event::Saved { .. })).count();
+    assert!(saves >= 2, "journal never compacted ({saves} saves)");
+    assert!(std::fs::metadata(dir.path().join("doc.journal")).map_or(0, |m| m.len()) == 0);
+}

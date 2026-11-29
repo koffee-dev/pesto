@@ -12,6 +12,8 @@ use serde::{Deserialize, Serialize};
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{channel, Sender};
+use std::thread::JoinHandle;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ActionKind {
@@ -49,8 +51,16 @@ struct EntryHeader {
     tiles: Vec<TileHeader>,
 }
 
-impl JournalEntry {
-    /// Records the current structure and the current contents of `tiles`.
+/// A journal entry before PNG encoding (captured on the render thread, encoded by the writer).
+pub struct RawEntry {
+    pub action: ActionKind,
+    pub structure: DocStructure,
+    /// Raw RGBA tile bytes after the action; `None` = the tile no longer exists.
+    pub tiles: Vec<(LayerId, TileKey, Option<Vec<u8>>)>,
+}
+
+impl RawEntry {
+    /// Records the current structure and the current contents of `tiles` (one GPU round trip per layer).
     pub fn capture(doc: &Document, gpu: &GpuContext, action: ActionKind, tiles: &[(LayerId, TileKey)]) -> Self {
         let mut out = Vec::with_capacity(tiles.len());
         let mut by_layer: Vec<(LayerId, Vec<TileKey>)> = Vec::new();
@@ -65,11 +75,20 @@ impl JournalEntry {
                 Some(grid) => grid.read_tiles(gpu, &keys),
                 None => vec![None; keys.len()],
             };
-            for (k, bytes) in keys.into_iter().zip(data) {
-                out.push((layer, k, bytes.map(|b| encode_tile_png(&b))));
-            }
+            out.extend(keys.into_iter().zip(data).map(|(k, b)| (layer, k, b)));
         }
         Self { action, structure: doc.structure(), tiles: out }
+    }
+}
+
+impl JournalEntry {
+    pub fn capture(doc: &Document, gpu: &GpuContext, action: ActionKind, tiles: &[(LayerId, TileKey)]) -> Self {
+        Self::from_raw(RawEntry::capture(doc, gpu, action, tiles))
+    }
+
+    pub fn from_raw(raw: RawEntry) -> Self {
+        let tiles = raw.tiles.into_iter().map(|(l, k, b)| (l, k, b.map(|b| encode_tile_png(&b)))).collect();
+        Self { action: raw.action, structure: raw.structure, tiles }
     }
 
     fn to_payload(&self) -> Vec<u8> {
@@ -192,5 +211,75 @@ impl Journal {
             at += 8 + len;
         }
         Ok(applied)
+    }
+}
+
+enum WriterMsg {
+    Append(RawEntry),
+    Truncate(Sender<Result<(), String>>),
+    /// Replies once everything before it is on disk, with the first error since the last flush.
+    Flush(Sender<Option<String>>),
+}
+
+/// Appends journal entries on a background thread (PNG encoding and fsync stay off the render
+/// thread). Entries are written in the order they were sent.
+pub struct JournalWriter {
+    tx: Sender<WriterMsg>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl JournalWriter {
+    pub fn spawn(path: &Path) -> Result<Self, FileError> {
+        let mut journal = Journal::open(path)?;
+        let (tx, rx) = channel::<WriterMsg>();
+        let thread = std::thread::Builder::new()
+            .name("pesto-journal".into())
+            .spawn(move || {
+                let mut error: Option<String> = None;
+                for msg in rx {
+                    match msg {
+                        WriterMsg::Append(raw) => {
+                            if let Err(e) = journal.append(&JournalEntry::from_raw(raw)) {
+                                error.get_or_insert(e.to_string());
+                            }
+                        }
+                        WriterMsg::Truncate(reply) => {
+                            let _ = reply.send(journal.truncate().map_err(|e| e.to_string()));
+                        }
+                        WriterMsg::Flush(reply) => {
+                            let _ = reply.send(error.take());
+                        }
+                    }
+                }
+            })?;
+        Ok(Self { tx, thread: Some(thread) })
+    }
+
+    pub fn append(&self, raw: RawEntry) {
+        let _ = self.tx.send(WriterMsg::Append(raw));
+    }
+
+    /// Waits until all queued entries are written; returns the first write error, if any.
+    pub fn flush(&self) -> Option<String> {
+        let (tx, rx) = channel();
+        let _ = self.tx.send(WriterMsg::Flush(tx));
+        rx.recv().unwrap_or(Some("journal writer stopped".into()))
+    }
+
+    /// Waits for queued entries, then empties the journal.
+    pub fn truncate(&self) -> Result<(), String> {
+        let (tx, rx) = channel();
+        let _ = self.tx.send(WriterMsg::Truncate(tx));
+        rx.recv().unwrap_or(Err("journal writer stopped".into()))
+    }
+}
+
+impl Drop for JournalWriter {
+    fn drop(&mut self) {
+        let (tx, _) = channel();
+        self.tx = tx;
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
     }
 }
