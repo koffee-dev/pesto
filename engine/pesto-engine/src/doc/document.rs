@@ -203,6 +203,64 @@ impl Document {
             Ok(())
         }
     }
+
+    /// Everything except pixels: what `document.json` and journal entries record.
+    pub fn structure(&self) -> DocStructure {
+        DocStructure {
+            size: self.size,
+            dpi: self.dpi,
+            background: self.background,
+            active: self.active,
+            next_name: self.next_name,
+            layers: self.layers.iter().map(|l| LayerMeta { id: l.id, kind: l.kind, props: l.props.clone() }).collect(),
+        }
+    }
+
+    /// Makes the layer list match `s`: creates missing layers (empty), drops absent ones,
+    /// reorders, and copies properties. Pixels of surviving layers are kept.
+    pub fn apply_structure(&mut self, s: &DocStructure) {
+        let mut old: Vec<Layer> = std::mem::take(&mut self.layers);
+        for meta in &s.layers {
+            let layer = match old.iter().position(|l| l.id == meta.id) {
+                Some(i) => {
+                    let mut l = old.swap_remove(i);
+                    l.kind = meta.kind;
+                    l.props = meta.props.clone();
+                    l
+                }
+                None => Layer {
+                    id: meta.id,
+                    kind: meta.kind,
+                    props: meta.props.clone(),
+                    pixels: (meta.kind == LayerKind::Pixel).then(|| TileGrid::new(LAYER_FORMAT, self.size)),
+                },
+            };
+            self.next_id = self.next_id.max(meta.id.0 + 1);
+            self.layers.push(layer);
+        }
+        self.dpi = s.dpi;
+        self.background = s.background;
+        self.active = s.active;
+        self.next_name = s.next_name;
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct LayerMeta {
+    pub id: LayerId,
+    pub kind: LayerKind,
+    pub props: LayerProps,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct DocStructure {
+    pub size: UVec2,
+    pub dpi: f32,
+    pub background: [f32; 4],
+    pub active: LayerId,
+    pub next_name: u32,
+    /// Bottom to top.
+    pub layers: Vec<LayerMeta>,
 }
 
 #[cfg(test)]

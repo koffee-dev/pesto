@@ -1,0 +1,196 @@
+//! Crash journal: every undoable action appends the resulting document structure and the
+//! resulting contents of the tiles it changed, fsynced before the next action. Recovery replays
+//! entries over the last saved file and stops cleanly at the first truncated or corrupt entry.
+//!
+//! Framing per entry: `u32 payload_len | u32 crc32(payload) | payload`, where payload is
+//! `u32 header_len | header JSON | tile PNG blobs in header order`.
+
+use super::document::{DocStructure, Document, LayerId};
+use super::file::{decode_tile_png, encode_tile_png, FileError};
+use crate::gpu::{GpuContext, TileKey};
+use serde::{Deserialize, Serialize};
+use std::fs::{self, File, OpenOptions};
+use std::io::{Read, Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ActionKind {
+    Stroke,
+    LayerAdd,
+    LayerDelete,
+    LayerMove,
+    LayerProps,
+    LayerClear,
+    Import,
+    Undo,
+    Redo,
+}
+
+pub struct JournalEntry {
+    pub action: ActionKind,
+    pub structure: DocStructure,
+    /// Tile contents after the action as PNG; `None` = the tile no longer exists.
+    pub tiles: Vec<(LayerId, TileKey, Option<Vec<u8>>)>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct TileHeader {
+    layer: LayerId,
+    x: i32,
+    y: i32,
+    /// PNG length; 0 = tile removed.
+    len: u32,
+}
+
+#[derive(Serialize, Deserialize)]
+struct EntryHeader {
+    action: ActionKind,
+    structure: DocStructure,
+    tiles: Vec<TileHeader>,
+}
+
+impl JournalEntry {
+    /// Records the current structure and the current contents of `tiles`.
+    pub fn capture(doc: &Document, gpu: &GpuContext, action: ActionKind, tiles: &[(LayerId, TileKey)]) -> Self {
+        let mut out = Vec::with_capacity(tiles.len());
+        let mut by_layer: Vec<(LayerId, Vec<TileKey>)> = Vec::new();
+        for &(l, k) in tiles {
+            match by_layer.iter_mut().find(|(id, _)| *id == l) {
+                Some((_, v)) => v.push(k),
+                None => by_layer.push((l, vec![k])),
+            }
+        }
+        for (layer, keys) in by_layer {
+            let data = match doc.layer(layer).and_then(|l| l.pixels.as_ref()) {
+                Some(grid) => grid.read_tiles(gpu, &keys),
+                None => vec![None; keys.len()],
+            };
+            for (k, bytes) in keys.into_iter().zip(data) {
+                out.push((layer, k, bytes.map(|b| encode_tile_png(&b))));
+            }
+        }
+        Self { action, structure: doc.structure(), tiles: out }
+    }
+
+    fn to_payload(&self) -> Vec<u8> {
+        let header = EntryHeader {
+            action: self.action,
+            structure: self.structure.clone(),
+            tiles: self
+                .tiles
+                .iter()
+                .map(|(layer, k, png)| TileHeader { layer: *layer, x: k.x, y: k.y, len: png.as_ref().map_or(0, |p| p.len() as u32) })
+                .collect(),
+        };
+        let json = serde_json::to_vec(&header).expect("journal header serialises");
+        let mut payload = Vec::with_capacity(4 + json.len() + self.tiles.iter().map(|t| t.2.as_ref().map_or(0, Vec::len)).sum::<usize>());
+        payload.extend_from_slice(&(json.len() as u32).to_le_bytes());
+        payload.extend_from_slice(&json);
+        for (_, _, png) in &self.tiles {
+            if let Some(p) = png {
+                payload.extend_from_slice(p);
+            }
+        }
+        payload
+    }
+
+    fn from_payload(payload: &[u8]) -> Option<Self> {
+        let json_len = u32::from_le_bytes(payload.get(0..4)?.try_into().ok()?) as usize;
+        let header: EntryHeader = serde_json::from_slice(payload.get(4..4 + json_len)?).ok()?;
+        let mut at = 4 + json_len;
+        let mut tiles = Vec::with_capacity(header.tiles.len());
+        for t in header.tiles {
+            let png = if t.len == 0 {
+                None
+            } else {
+                let p = payload.get(at..at + t.len as usize)?.to_vec();
+                at += t.len as usize;
+                Some(p)
+            };
+            tiles.push((t.layer, TileKey { x: t.x, y: t.y }, png));
+        }
+        Some(Self { action: header.action, structure: header.structure, tiles })
+    }
+
+    fn apply(&self, doc: &mut Document, gpu: &GpuContext) -> Result<(), FileError> {
+        doc.apply_structure(&self.structure);
+        for (layer, key, png) in &self.tiles {
+            let Some(grid) = doc.layer_mut(*layer).and_then(|l| l.pixels.as_mut()) else { continue };
+            match png {
+                Some(p) => grid.write_tile(gpu, *key, &decode_tile_png(p)?),
+                None => {
+                    grid.remove(*key);
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+pub struct Journal {
+    path: PathBuf,
+    file: File,
+}
+
+impl Journal {
+    /// Opens (creating if needed) the journal for appending.
+    pub fn open(path: &Path) -> Result<Self, FileError> {
+        // Not append mode: Windows refuses set_len on append-only handles. Writes seek to the end.
+        let file = OpenOptions::new().create(true).read(true).write(true).truncate(false).open(path)?;
+        Ok(Self { path: path.to_path_buf(), file })
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// Appends one entry and fsyncs it.
+    pub fn append(&mut self, entry: &JournalEntry) -> Result<(), FileError> {
+        let payload = entry.to_payload();
+        let mut frame = Vec::with_capacity(8 + payload.len());
+        frame.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+        frame.extend_from_slice(&crc32fast::hash(&payload).to_le_bytes());
+        frame.extend_from_slice(&payload);
+        self.file.seek(SeekFrom::End(0))?;
+        self.file.write_all(&frame)?;
+        self.file.sync_data()?;
+        Ok(())
+    }
+
+    /// Empties the journal (after its entries were folded into a saved file).
+    pub fn truncate(&mut self) -> Result<(), FileError> {
+        self.file.set_len(0)?;
+        self.file.sync_all()?;
+        Ok(())
+    }
+
+    pub fn is_empty(path: &Path) -> bool {
+        fs::metadata(path).map_or(true, |m| m.len() == 0)
+    }
+
+    /// Applies every intact entry to `doc`; returns how many were applied. A missing journal
+    /// applies nothing.
+    pub fn replay(path: &Path, doc: &mut Document, gpu: &GpuContext) -> Result<usize, FileError> {
+        let mut data = Vec::new();
+        match File::open(path) {
+            Ok(mut f) => f.read_to_end(&mut data)?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+            Err(e) => return Err(e.into()),
+        };
+        let mut at = 0;
+        let mut applied = 0;
+        while let (Some(len), Some(crc)) = (data.get(at..at + 4), data.get(at + 4..at + 8)) {
+            let len = u32::from_le_bytes(len.try_into().expect("4 bytes")) as usize;
+            let crc = u32::from_le_bytes(crc.try_into().expect("4 bytes"));
+            let Some(payload) = data.get(at + 8..at + 8 + len) else { break };
+            if crc32fast::hash(payload) != crc {
+                break;
+            }
+            let Some(entry) = JournalEntry::from_payload(payload) else { break };
+            entry.apply(doc, gpu)?;
+            applied += 1;
+            at += 8 + len;
+        }
+        Ok(applied)
+    }
+}
