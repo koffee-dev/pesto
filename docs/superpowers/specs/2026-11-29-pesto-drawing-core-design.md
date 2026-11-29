@@ -293,6 +293,21 @@ Placed where Fresco places things, so project 2 restyles rather than rearranges:
 - **Feel review:** the owner tests on the tablet against Fresco side by side (Fresco on Windows with
   the same pen); brush defaults are tuned in the brush lab.
 
+### 12.1 Who tests what (decided by the owner)
+The owner does all on-device testing, when they have time. The builder has no access to the
+tablet, so work must keep moving without device feedback:
+- The builder verifies everything it can on its own: Rust unit tests, golden-image replay tests,
+  the Windows desktop build (mouse input plus synthetic pen input scripts), and the Android emulator
+  for build, launch and UI checks.
+- Work is ordered so device-dependent decisions don't block progress. While a device check is
+  pending, the builder continues on parts that don't depend on its answer, and records assumptions
+  in a running `docs/device-checks.md` list.
+- Device checks are batched into **owner checkpoints**. Each checkpoint delivers a signed debug APK
+  to sideload, plus a short checklist of what to try and what to report (numbers from the latency
+  overlay, yes/no feel questions, and optional input recordings shared from the app).
+- The app makes reporting cheap: the debug menu can export input recordings and a perf/latency
+  report as one file the owner drops into `docs/device-reports/`.
+
 ## 13. Decided by the owner
 - Stack: Compose Multiplatform UI + Rust/wgpu engine.
 - Android first, Windows desktop for testing. Target device: Wacom MovinkPad 11.
