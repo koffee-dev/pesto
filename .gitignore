@@ -15,3 +15,4 @@ docs/research/screens/web/
 dist/
 docs/research/screens/*.png
 docs/research/screens/sheets/
+hs_err_pid*.log

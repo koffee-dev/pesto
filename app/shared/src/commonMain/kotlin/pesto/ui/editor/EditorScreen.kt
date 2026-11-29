@@ -59,6 +59,9 @@ fun EditorScreen(
         Box(workspace) {
             TouchShortcut(state.shortcut, ui.positions, DpOffset(40.dp, height - top - 40.dp - 76.dp))
             OptionsStrip(state, ui)
+            if (ui.brushSettingsOpen && (state.frescoTool == pesto.state.FrescoTool.PixelBrush || state.frescoTool == pesto.state.FrescoTool.Eraser)) {
+                pesto.ui.panels.BrushSettingsPanel(state, ui.positions)
+            }
         }
         if (!full) {
             TopBar(state, ui, documentName, onHome, onSettings)

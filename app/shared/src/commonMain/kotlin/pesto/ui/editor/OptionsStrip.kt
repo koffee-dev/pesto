@@ -69,7 +69,8 @@ fun OptionsStrip(state: EditorState, ui: UiState) {
                     val on = state.togglePaintInside()
                     ui.toasts.show(if (on) "Paint inside on" else "Paint inside off", ToastStyle.Blue)
                 }, selected = state.paintInside, size = 32.dp)
-                IconButton(FrescoIcons.BrushSettings, "Brush settings", { ui.notBuilt("Brush settings") }, size = 32.dp)
+                IconButton(FrescoIcons.BrushSettings, "Brush settings", { ui.close(); ui.brushSettingsOpen = !ui.brushSettingsOpen },
+                    selected = ui.brushSettingsOpen, size = 32.dp)
             }
         }
     }

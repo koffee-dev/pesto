@@ -43,6 +43,7 @@ sealed interface EngineEvent {
     data class LayersChanged(val layers: List<LayerInfo>, val active: Long) : EngineEvent
     class Thumbnail(val layer: Long, val png: ByteArray) : EngineEvent
     class BrushPreview(val id: String, val png: ByteArray) : EngineEvent
+    class PadImage(val png: ByteArray) : EngineEvent
     data class UndoState(val canUndo: Boolean, val canRedo: Boolean) : EngineEvent
     /** [reason] is "Hidden", "Locked" or "NotPixel". */
     data class StrokeRejected(val reason: String) : EngineEvent
@@ -91,6 +92,9 @@ object EngineEvents {
             "LayersChanged" -> EngineEvent.LayersChanged(
                 body.jsonObject.getValue("layers").jsonArray.map(::layerInfo),
                 body.jsonObject.getValue("active").jsonPrimitive.long,
+            )
+            "PadImage" -> EngineEvent.PadImage(
+                body.jsonObject.getValue("png").jsonArray.map { it.jsonPrimitive.int.toByte() }.toByteArray(),
             )
             "BrushPreview" -> EngineEvent.BrushPreview(
                 body.jsonObject.getValue("id").jsonPrimitive.content,

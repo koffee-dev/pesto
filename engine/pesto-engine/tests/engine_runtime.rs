@@ -369,3 +369,27 @@ fn imported_brush_file_joins_the_library_and_renders() {
     let img = image::load_from_memory(&png).unwrap().to_rgba8();
     assert!(img.pixels().any(|p| p[3] > 100));
 }
+
+fn pad_image(e: &Engine) -> image::RgbaImage {
+    let png = events(e).into_iter().rev().find_map(|ev| if let Event::PadImage { png } = ev { Some(png) } else { None }).expect("no PadImage");
+    image::load_from_memory(&png).unwrap().to_rgba8()
+}
+
+#[test]
+fn try_brush_pad_accumulates_strokes_with_the_current_brush_and_clears() {
+    let dir = tempfile::tempdir().unwrap();
+    let e = start(dir.path());
+    let line = |y: f32| (0..20).map(|i| s(10.0 + i as f32 * 10.0, y, i * 4)).collect::<Vec<_>>();
+    e.send(Command::PadStroke { width: 240, height: 100, samples: line(30.0) });
+    let one = pad_image(&e);
+    assert_eq!(one.dimensions(), (240, 100));
+    assert!(one.get_pixel(100, 30)[3] > 200, "stroke drawn");
+    assert_eq!(one.get_pixel(100, 70)[3], 0);
+    e.send(Command::PadStroke { width: 240, height: 100, samples: line(70.0) });
+    let two = pad_image(&e);
+    assert!(two.get_pixel(100, 30)[3] > 200 && two.get_pixel(100, 70)[3] > 200, "strokes accumulate");
+    e.send(Command::PadClear);
+    assert_eq!(pad_image(&e).pixels().filter(|p| p[3] > 0).count(), 0);
+    // The document is untouched and no undo step was recorded.
+    assert!(!events(&e).iter().any(|ev| matches!(ev, Event::UndoState { can_undo: true, .. })));
+}

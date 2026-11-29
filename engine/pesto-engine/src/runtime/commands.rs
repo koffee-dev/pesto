@@ -70,6 +70,11 @@ pub enum Command {
     /// "Add brushes": loads a `.pbrush` file into the library (copied into the brushes directory
     /// when there is one) and answers with `Event::Brushes`.
     ImportBrushes(PathBuf),
+    /// Brush settings "Try this brush": draws `samples` (pad px) with the current brush onto a
+    /// `width` x `height` pad image; answered with [`Event::PadImage`].
+    PadStroke { width: u32, height: u32, samples: Vec<InputSample> },
+    /// Clears the pad (the reset arrow); answered with [`Event::PadImage`].
+    PadClear,
     /// App went to the background: finish any stroke and save.
     Background,
     Foreground,
@@ -106,6 +111,8 @@ pub enum Event {
     ColorPicked([f32; 4]),
     /// PNG (straight alpha) of a brush preview stroke.
     BrushPreview { id: String, png: Vec<u8> },
+    /// PNG (straight alpha) of the "Try this brush" pad.
+    PadImage { png: Vec<u8> },
     Brushes(Vec<BrushSummary>),
     BrushPreset(BrushPreset),
     UndoState { can_undo: bool, can_redo: bool },

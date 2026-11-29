@@ -37,6 +37,8 @@ class UiState {
     val positions = PanelPositions()
     val experimental = ExperimentalSettings()
     var settingsOpen by mutableStateOf(false)
+    /** Brush settings floats beside the strip and stays open while drawing. */
+    var brushSettingsOpen by mutableStateOf(false)
 
     /** Opens [p] pointing at [anchor], or closes it when it is already open. */
     fun toggle(p: Popover, anchor: Rect) {

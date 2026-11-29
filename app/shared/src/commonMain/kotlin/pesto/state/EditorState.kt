@@ -76,6 +76,19 @@ class EditorState(
     var hiddenCategories by mutableStateOf(store.getList(KEY_HIDDEN).toSet())
         private set
     private val requestedPreviews = HashSet<String>()
+    /** Each brush's preset as first loaded from the library (Brush settings reset). */
+    private var originalPresets by mutableStateOf<Map<String, kotlinx.serialization.json.JsonObject>>(emptyMap())
+    /** Brush settings "Try this brush" pad (PNG). */
+    var padImage by mutableStateOf<ByteArray?>(null)
+        private set
+    /** Stylus pressure curve control points (x, y in 0..1). */
+    var pressureCurve by mutableStateOf(loadCurve())
+        private set
+    init {
+        // A saved custom pressure curve applies from the start.
+        if (pressureCurve != listOf(0f to 0f, 1f to 1f)) engine.command(Commands.setPressureCurve(pressureCurve))
+    }
+
     /** Fresco's Touch Shortcut; its action is read when a stroke starts. */
     val shortcut = TouchShortcutState(haptics)
     /** True between [beginStroke] and [endStroke]; brush changes wait for the next stroke. */
@@ -184,7 +197,12 @@ class EditorState(
                 lastFrameStats = e
                 frameStats.add(clockMs(), e.inputToPresentMs, e.frameMs)
             }
-            is EngineEvent.BrushPreset -> brushPreset = e.json
+            is EngineEvent.BrushPreset -> {
+                val id = (e.json["id"] as? kotlinx.serialization.json.JsonPrimitive)?.content.orEmpty()
+                if (id !in originalPresets) originalPresets = originalPresets + (id to e.json)
+                brushPreset = e.json
+            }
+            is EngineEvent.PadImage -> padImage = e.png
             is EngineEvent.ColorPicked -> {
                 val l = loupe ?: return
                 if (e.rgba.size < 4 || e.rgba[3] <= 0f) return
@@ -297,6 +315,45 @@ class EditorState(
 
     fun importBrushes(path: String) = engine.command(Commands.importBrushes(path))
 
+    /** Brush settings: loads the active brush's full preset ([brushPreset]). */
+    fun requestActivePreset() = engine.command(Commands.requestBrushPreset(activeBrushId))
+
+    /** Applies an edit to the active preset; the engine uses it from the next stroke. */
+    fun editPreset(change: (kotlinx.serialization.json.JsonObject) -> kotlinx.serialization.json.JsonObject) {
+        val current = brushPreset ?: return
+        val next = change(current)
+        brushPreset = next
+        engine.command(Commands.upsertBrush(next))
+        val id = (next["id"] as? kotlinx.serialization.json.JsonPrimitive)?.content ?: return
+        requestedPreviews.remove(id)
+        brushPreviews = brushPreviews - id
+    }
+
+    /** Brush settings reset: the library version of the active preset. */
+    fun resetPreset() {
+        val id = (brushPreset?.get("id") as? kotlinx.serialization.json.JsonPrimitive)?.content ?: return
+        val original = originalPresets[id] ?: return
+        editPreset { original }
+    }
+
+    fun padStroke(width: Int, height: Int, samples: List<pesto.engine.PadSample>) {
+        if (samples.isNotEmpty()) engine.command(Commands.padStroke(width, height, samples))
+    }
+
+    fun padClear() = engine.command(Commands.padClear())
+
+    fun applyPressureCurve(points: List<Pair<Float, Float>>) {
+        pressureCurve = points
+        engine.command(Commands.setPressureCurve(points))
+        store.putString(KEY_CURVE, points.joinToString(";") { "${it.first},${it.second}" })
+    }
+
+    private fun loadCurve(): List<Pair<Float, Float>> =
+        store.getString(KEY_CURVE)?.split(';')?.mapNotNull { p ->
+            val (x, y) = p.split(',').takeIf { it.size == 2 } ?: return@mapNotNull null
+            (x.toFloatOrNull() ?: return@mapNotNull null) to (y.toFloatOrNull() ?: return@mapNotNull null)
+        }?.takeIf { it.size >= 2 } ?: listOf(0f to 0f, 1f to 1f)
+
     private fun update(change: (BrushSettings) -> BrushSettings) {
         settings[activeBrushId] = change(current)
         sendBrush()
@@ -360,6 +417,7 @@ const val PREVIEW_H = 96
 private const val KEY_FAVORITES = "brushes.favorites"
 private const val KEY_RECENTS = "brushes.recent"
 private const val KEY_HIDDEN = "brushes.hiddenCategories"
+private const val KEY_CURVE = "input.pressureCurve"
 
 private val start = kotlin.time.TimeSource.Monotonic.markNow()
 

@@ -83,6 +83,8 @@ pub struct Core {
     predictor: StrokeRenderer,
     /// Offscreen renderer for brush-card previews (created on first use).
     preview: Option<StrokeRenderer>,
+    /// "Try this brush" pad image.
+    pad: Option<TileGrid>,
     brush: BrushState,
     color: [f32; 4],
     eraser: bool,
@@ -117,6 +119,7 @@ impl Core {
             renderer,
             predictor,
             preview: None,
+            pad: None,
             brush: BrushState { preset_id: crate::brush::library::BUILTIN_ROUND.into(), size_px: 12.0, flow: 1.0, opacity: 1.0, smoothing: 30.0 },
             color: [0.0, 0.0, 0.0, 1.0],
             eraser: false,
@@ -276,6 +279,8 @@ impl Core {
             Command::RenderBrushPreview { id, width, height, size_px, color } => self.brush_preview(id, width, height, size_px, color),
             Command::RenameDocument(name) => self.rename_document(&name),
             Command::ImportBrushes(path) => self.import_brushes(&path),
+            Command::PadStroke { width, height, samples } => self.pad_stroke(width, height, &samples),
+            Command::PadClear => self.pad_clear(),
             Command::RequestBrushPreset(id) => {
                 let preset = self.library.get(&id);
                 self.events.push(Event::BrushPreset(preset));
@@ -476,30 +481,31 @@ impl Core {
         (tip, texture)
     }
 
-    fn brush_preview(&mut self, id: String, width: u32, height: u32, size_px: f32, color: [f32; 4]) {
-        let (w, h) = (width.clamp(8, 2048), height.clamp(8, 2048));
-        let preset = self.library.get(&id);
+    /// Renders one stroke of `samples` with `preset` into `grid` (offscreen, no undo or journal).
+    #[allow(clippy::too_many_arguments)]
+    fn render_offscreen(
+        &mut self,
+        preset: &BrushPreset,
+        params: StrokeParams,
+        mode: DabBlend,
+        smoothing: f32,
+        lut: &PressureLut,
+        samples: &[InputSample],
+        grid: &mut TileGrid,
+    ) {
         let renderer = self.preview.get_or_insert_with(|| StrokeRenderer::new(&self.gpu, atlas_for(&self.gpu, &self.library)));
-        let (tip, texture) = Self::tip_and_texture(&preset, renderer.atlas());
-        // Erasers preview as paint: erasing an empty image would show nothing.
-        let mode = if preset.dab_blend == DabBlend::Erase { DabBlend::Normal } else { preset.dab_blend };
-        let params = StrokeParams { size_px, flow: 1.0, opacity: 1.0, color };
-        let spacing_eval = Arc::new(DynamicsEval::new(&preset, &params, 7));
-        let settings = StrokeSettings { smoothing: 0.0, spacing_frac: preset.spacing, base_diameter: size_px, fixed_pressure: None };
-        let mut builder = StrokeBuilder::new(settings, &PressureCurve::preset(PressurePreset::Medium).bake());
+        let (tip, texture) = Self::tip_and_texture(preset, renderer.atlas());
+        let seed = self.next_seed;
+        self.next_seed += 1;
+        let spacing_eval = Arc::new(DynamicsEval::new(preset, &params, seed));
+        let settings = StrokeSettings { smoothing, spacing_frac: preset.spacing, base_diameter: params.size_px, fixed_pressure: None };
+        let mut builder = StrokeBuilder::new(settings, lut);
         builder.set_diameter_fn(Arc::new(move |p| spacing_eval.diameter_at(p)));
-        let mut dynamics = DynamicsEval::new(&preset, &params, 7);
-        renderer.begin(&self.gpu, UVec2::new(w, h), mode, 1.0, false);
-        let margin = (size_px * 0.6).min(w as f32 * 0.2);
-        let amp = (h as f32 / 2.0 - size_px * 0.6).max(0.0) * 0.45;
-        let n = 48;
+        let mut dynamics = DynamicsEval::new(preset, &params, seed);
+        renderer.begin(&self.gpu, grid.canvas(), mode, params.opacity, false);
         let mut dabs = Vec::new();
-        for i in 0..=n {
-            let t = i as f32 / n as f32;
-            let pos = Vec2::new(margin + t * (w as f32 - 2.0 * margin), h as f32 / 2.0 - amp * (t * std::f32::consts::TAU).sin());
-            let pressure = 0.2 + 0.8 * (t * std::f32::consts::PI).sin();
-            let sample = InputSample { pos, pressure, tilt: 0.0, orientation: 0.0, time_ns: i as i64 * 4_000_000 };
-            for p in builder.push(sample) {
+        for sample in samples {
+            for p in builder.push(*sample) {
                 dabs.extend(dynamics.eval(&p));
             }
         }
@@ -507,15 +513,72 @@ impl Core {
             dabs.extend(dynamics.eval(&p));
         }
         renderer.add_dabs(&self.gpu, &dabs, tip, texture);
-        let mut grid = TileGrid::new(LAYER_FORMAT, UVec2::new(w, h));
-        renderer.merge_into(&self.gpu, &mut grid);
-        let mut px = grid.read_rgba8(&self.gpu, IRect { min: IVec2::ZERO, max: IVec2::new(w as i32, h as i32) });
+        renderer.merge_into(&self.gpu, grid);
+    }
+
+    /// PNG (straight alpha) of the whole of `grid`.
+    fn grid_png(&self, grid: &TileGrid) -> Option<Vec<u8>> {
+        let size = grid.canvas();
+        let mut px = grid.read_rgba8(&self.gpu, IRect { min: IVec2::ZERO, max: size.as_ivec2() });
         unpremultiply(&mut px);
-        let Some(img) = image::RgbaImage::from_raw(w, h, px) else { return };
+        let img = image::RgbaImage::from_raw(size.x, size.y, px)?;
         let mut png = Vec::new();
-        if image::DynamicImage::ImageRgba8(img).write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).is_ok() {
+        image::DynamicImage::ImageRgba8(img).write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).ok()?;
+        Some(png)
+    }
+
+    fn brush_preview(&mut self, id: String, width: u32, height: u32, size_px: f32, color: [f32; 4]) {
+        let (w, h) = (width.clamp(8, 2048), height.clamp(8, 2048));
+        let preset = self.library.get(&id);
+        // Erasers preview as paint: erasing an empty image would show nothing.
+        let mode = if preset.dab_blend == DabBlend::Erase { DabBlend::Normal } else { preset.dab_blend };
+        let margin = (size_px * 0.6).min(w as f32 * 0.2);
+        let amp = (h as f32 / 2.0 - size_px * 0.6).max(0.0) * 0.45;
+        let n = 48;
+        let samples: Vec<InputSample> = (0..=n)
+            .map(|i| {
+                let t = i as f32 / n as f32;
+                let pos = Vec2::new(margin + t * (w as f32 - 2.0 * margin), h as f32 / 2.0 - amp * (t * std::f32::consts::TAU).sin());
+                let pressure = 0.2 + 0.8 * (t * std::f32::consts::PI).sin();
+                InputSample { pos, pressure, tilt: 0.0, orientation: 0.0, time_ns: i as i64 * 4_000_000 }
+            })
+            .collect();
+        let mut grid = TileGrid::new(LAYER_FORMAT, UVec2::new(w, h));
+        let params = StrokeParams { size_px, flow: 1.0, opacity: 1.0, color };
+        let lut = PressureCurve::preset(PressurePreset::Medium).bake();
+        self.render_offscreen(&preset, params, mode, 0.0, &lut, &samples, &mut grid);
+        if let Some(png) = self.grid_png(&grid) {
             self.events.push(Event::BrushPreview { id, png });
         }
+    }
+
+    /// "Try this brush": adds a stroke with the current brush, size, flow, colour and pressure
+    /// curve to the pad image (recreated when its size changes) and sends the pad back.
+    fn pad_stroke(&mut self, width: u32, height: u32, samples: &[InputSample]) {
+        let size = UVec2::new(width.clamp(8, 2048), height.clamp(8, 2048));
+        let mut grid = match self.pad.take() {
+            Some(g) if g.canvas() == size => g,
+            _ => TileGrid::new(LAYER_FORMAT, size),
+        };
+        let preset = self.library.get(&self.brush.preset_id);
+        let mode = if self.eraser { DabBlend::Erase } else { preset.dab_blend };
+        let params = StrokeParams { size_px: self.brush.size_px, flow: self.brush.flow, opacity: self.brush.opacity, color: self.color };
+        let lut = self.lut.clone();
+        let smoothing = self.brush.smoothing;
+        self.render_offscreen(&preset, params, mode, smoothing, &lut, samples, &mut grid);
+        if let Some(png) = self.grid_png(&grid) {
+            self.events.push(Event::PadImage { png });
+        }
+        self.pad = Some(grid);
+    }
+
+    fn pad_clear(&mut self) {
+        let mut grid = self.pad.take().unwrap_or_else(|| TileGrid::new(LAYER_FORMAT, UVec2::splat(8)));
+        grid.clear();
+        if let Some(png) = self.grid_png(&grid) {
+            self.events.push(Event::PadImage { png });
+        }
+        self.pad = Some(grid);
     }
 
     fn import_brushes(&mut self, path: &Path) {

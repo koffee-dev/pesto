@@ -60,4 +60,15 @@ class PanelScreenshots {
         state.toggleFavorite("pesto.sketch.pencil")
         shoot("brushes-panel", 600, 760, engine, state) { BrushesPanel(state, {}, {}) }
     }
+
+    @Test
+    fun brushSettingsPanel() = withEngine { engine, state ->
+        state.selectBrush("pesto.dry.chalk")
+        state.setSize(60f)
+        engine.command(Commands.requestBrushPreset(state.activeBrushId))
+        engine.sync(); engine.pollEvents().forEach(state::onEvent)
+        val samples = (0..30).map { i -> pesto.engine.PadSample(20f + i * 7f, 55f + 30f * kotlin.math.sin(i / 5f), 0.3f + 0.6f * kotlin.math.sin(i / 30f * 3.14f), i * 8L) }
+        state.padStroke(270, 110, samples)
+        shoot("brush-settings", 330, 820, engine, state) { BrushSettingsContent(state) }
+    }
 }

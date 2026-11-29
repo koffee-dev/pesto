@@ -121,6 +121,25 @@ object Commands {
     fun renameDocument(name: String) = tagged("RenameDocument", JsonPrimitive(name))
     fun importBrushes(path: String) = tagged("ImportBrushes", JsonPrimitive(path))
 
+    /** "Try this brush" stroke: (x, y, pressure, timeMs) samples in pad px. */
+    fun padStroke(width: Int, height: Int, samples: List<PadSample>) = tagged("PadStroke", buildJsonObject {
+        put("width", width)
+        put("height", height)
+        put("samples", buildJsonArray {
+            samples.forEach { s ->
+                add(buildJsonObject {
+                    put("pos", floats(s.x, s.y))
+                    put("pressure", s.pressure)
+                    put("tilt", 0f)
+                    put("orientation", 0f)
+                    put("time_ns", s.timeMs * 1_000_000L)
+                })
+            }
+        })
+    })
+
+    fun padClear() = unit("PadClear")
+
     fun setLayerProps(id: Long, p: LayerProps) = layer(buildJsonObject {
         put("SetProps", buildJsonObject {
             put("id", id)
@@ -135,3 +154,6 @@ object Commands {
         })
     })
 }
+
+/** One "Try this brush" pad sample. */
+data class PadSample(val x: Float, val y: Float, val pressure: Float, val timeMs: Long)
