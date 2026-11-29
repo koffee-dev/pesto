@@ -687,7 +687,7 @@ impl Core {
 
     fn emit_layers(&mut self) {
         let Some(d) = &self.doc else { return };
-        let layers = d.doc.layers.iter().map(|l| LayerInfo { id: l.id, kind: l.kind, props: l.props.clone(), has_mask: l.mask.is_some() }).collect();
+        let layers = d.doc.layers.iter().map(|l| LayerInfo { id: l.id, kind: l.kind, props: l.props.clone(), has_mask: l.mask.is_some(), parent: l.parent }).collect();
         self.events.push(Event::LayersChanged { layers, active: d.doc.active, edit_target: d.doc.edit_target });
     }
 
@@ -714,13 +714,34 @@ impl Core {
                     Err(e) => return self.error(e),
                 }
             }
-            LayerCommand::Delete { id } => match d.doc.delete_layer(id) {
-                Ok((index, layer)) => {
-                    d.undo.push(UndoRecord::DeleteLayer { index, layer: Some(layer) });
-                    ActionKind::LayerDelete
+            LayerCommand::Delete { id } => {
+                // A group goes with everything in it; at least one pixel layer must remain.
+                let Some(range) = d.doc.subtree_range(id) else { return };
+                let doomed: Vec<LayerId> = d.doc.layers[range].iter().map(|l| l.id).collect();
+                let remaining_pixels = d.doc.layers.iter().filter(|l| l.pixels.is_some() && !doomed.contains(&l.id)).count();
+                if remaining_pixels == 0 {
+                    return self.error(crate::doc::DocError::LastLayer);
                 }
-                Err(e) => return self.error(e),
-            },
+                let mut records = Vec::new();
+                for victim in doomed.iter().rev() {
+                    if let Ok((index, layer)) = d.doc.delete_layer(*victim) {
+                        records.push(UndoRecord::DeleteLayer { index, layer: Some(layer) });
+                    }
+                }
+                if d.doc.layer(d.doc.active).is_none_or(|l| l.pixels.is_none() && l.kind != crate::doc::LayerKind::Group) {
+                    d.doc.active = d.doc.layers.last().map_or(d.doc.active, |l| l.id);
+                }
+                d.undo.push(if records.len() == 1 { records.pop().expect("one") } else { UndoRecord::Group(records) });
+                ActionKind::LayerDelete
+            }
+            LayerCommand::Move { id, to } if d.doc.is_group(id) || d.doc.layer(id).is_some_and(|l| l.parent.is_some()) => {
+                let before = d.doc.arrangement();
+                if d.doc.move_tree(id, to).is_err() || d.doc.arrangement() == before {
+                    return;
+                }
+                d.undo.push(UndoRecord::Arrange(before));
+                ActionKind::LayerMove
+            }
             LayerCommand::Move { id, to } => {
                 let Some(from) = d.doc.index_of(id) else { return };
                 if d.doc.move_layer(id, to).is_err() || from == to {
@@ -771,10 +792,14 @@ impl Core {
             }
             LayerCommand::MergeDown { id } => {
                 let Some(idx) = d.doc.index_of(id) else { return };
-                if idx == 0 {
+                if idx == 0 || d.doc.layers[idx].pixels.is_none() {
                     return;
                 }
                 let lower_id = d.doc.layers[idx - 1].id;
+                // Only onto a pixel layer in the same group.
+                if d.doc.layers[idx - 1].pixels.is_none() || d.doc.layers[idx - 1].parent != d.doc.layers[idx].parent {
+                    return;
+                }
                 let upper = &d.doc.layers[idx];
                 // A hidden layer contributes nothing to the merge (it is still removed).
                 let opacity = if upper.props.visible { upper.props.opacity } else { 0.0 };
@@ -826,6 +851,34 @@ impl Core {
                 }
                 d.undo.push(UndoRecord::Group(records));
                 ActionKind::LayerProps
+            }
+            LayerCommand::Group { ids } => {
+                let before = d.doc.arrangement();
+                if let Err(e) = d.doc.group(&ids) {
+                    return self.error(e);
+                }
+                d.undo.push(UndoRecord::Arrange(before));
+                d.compositor.set_active(d.doc.active_index());
+                ActionKind::LayerMove
+            }
+            LayerCommand::Ungroup { id } => {
+                let before = d.doc.arrangement();
+                if let Err(e) = d.doc.ungroup(id) {
+                    return self.error(e);
+                }
+                d.undo.push(UndoRecord::Arrange(before));
+                ActionKind::LayerMove
+            }
+            LayerCommand::MoveInto { id, group, index } => {
+                let before = d.doc.arrangement();
+                if let Err(e) = d.doc.move_into(id, group, index) {
+                    return self.error(e);
+                }
+                if d.doc.arrangement() == before {
+                    return;
+                }
+                d.undo.push(UndoRecord::Arrange(before));
+                ActionKind::LayerMove
             }
             LayerCommand::SetEditTarget(t) => {
                 let has_mask = d.doc.layer(d.doc.active).is_some_and(|l| l.mask.is_some());

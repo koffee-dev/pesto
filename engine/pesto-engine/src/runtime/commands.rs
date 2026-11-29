@@ -30,6 +30,13 @@ pub enum LayerCommand {
     ApplyMask { id: LayerId },
     /// Strokes paint the active layer's pixels or its mask.
     SetEditTarget(EditTarget),
+    /// Wraps sibling layers in a new group (placed where the topmost was); it becomes active.
+    Group { ids: Vec<LayerId> },
+    /// Removes a group, keeping its contents in place.
+    Ungroup { id: LayerId },
+    /// Moves a layer (with its contents) into `group` (top level when `None`) as sibling `index`
+    /// (bottom to top).
+    MoveInto { id: LayerId, group: Option<LayerId>, index: usize },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -108,6 +115,7 @@ pub struct LayerInfo {
     pub kind: LayerKind,
     pub props: LayerProps,
     pub has_mask: bool,
+    pub parent: Option<LayerId>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

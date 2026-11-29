@@ -27,6 +27,8 @@ pub enum UndoRecord {
     MoveLayer { id: LayerId, from: usize, to: usize },
     /// Properties to swap back in.
     Props { id: LayerId, props: LayerProps },
+    /// Layer order, parents and group entries to swap back in (groups, moves into groups).
+    Arrange(super::layers::Arrangement),
     /// A layer's whole mask to swap back in (`None` = no mask).
     Mask { id: LayerId, mask: Option<TileGrid> },
     /// Several records undone and redone as one step (applied last to first).
@@ -116,6 +118,10 @@ impl UndoRecord {
             UndoRecord::Props { id, props } => {
                 let old = doc.set_props(id, props).unwrap_or_else(|_| LayerProps::named(String::new()));
                 (UndoRecord::Props { id, props: old }, Changed { layers: vec![id], tiles: vec![], structure: false })
+            }
+            UndoRecord::Arrange(a) => {
+                let before = doc.set_arrangement(a);
+                (UndoRecord::Arrange(before), Changed { layers: vec![], tiles: vec![], structure: true })
             }
             UndoRecord::Mask { id, mask } => {
                 let old = match doc.layer_mut(id) {

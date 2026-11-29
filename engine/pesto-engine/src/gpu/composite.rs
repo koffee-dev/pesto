@@ -28,6 +28,10 @@ pub struct LayerView<'a> {
     pub mask: Option<&'a TileGrid>,
     /// Clipping mask: shows only inside the nearest unclipped layer below.
     pub clipped: bool,
+    /// A group (no tiles of its own; its children are composited in isolation).
+    pub group: bool,
+    /// Index (in the same slice) of the group this layer is in.
+    pub parent: Option<usize>,
 }
 
 impl LayerView<'_> {
@@ -37,55 +41,87 @@ impl LayerView<'_> {
 
     /// Composites like a plain "over" (cacheable above the active layer).
     fn plain(&self) -> bool {
-        self.blend == BlendMode::Normal && self.mask.is_none() && !self.clipped
+        self.blend == BlendMode::Normal && self.mask.is_none() && !self.clipped && !self.group && self.parent.is_none()
     }
 }
 
-/// A unit of compositing: one layer, or a clipping group (base plus the clipped layers above it,
-/// composited in isolation, then blended with the base's mode and opacity).
+/// A unit of compositing: one layer, a layer group (children composited in isolation), or a
+/// clipping group (base plus the clipped items above it, composited in isolation, then blended
+/// with the base's mode and opacity).
 #[derive(Clone, Debug, PartialEq)]
 enum Item {
-    Single(usize),
-    Clip { base: usize, clipped: Vec<usize> },
+    Layer(usize),
+    Group { view: usize, children: Vec<Item> },
+    Clip { base: Box<Item>, clipped: Vec<Item> },
 }
 
 impl Item {
     fn contains(&self, i: usize) -> bool {
         match self {
-            Item::Single(j) => *j == i,
-            Item::Clip { base, clipped } => *base == i || clipped.contains(&i),
+            Item::Layer(j) => *j == i,
+            Item::Group { view, children } => *view == i || children.iter().any(|c| c.contains(i)),
+            Item::Clip { base, clipped } => base.contains(i) || clipped.iter().any(|c| c.contains(i)),
         }
     }
 
     fn plain(&self, layers: &[LayerView]) -> bool {
-        matches!(self, Item::Single(i) if layers[*i].plain())
+        matches!(self, Item::Layer(i) if layers[*i].plain())
+    }
+
+    /// The view whose properties (clipped flag) decide how this item joins a sequence.
+    fn head(&self) -> usize {
+        match self {
+            Item::Layer(i) => *i,
+            Item::Group { view, .. } => *view,
+            Item::Clip { base, .. } => base.head(),
+        }
     }
 }
 
-/// Groups `layers` into items; a clipped layer with no unclipped layer below it draws normally.
-fn items(layers: &[LayerView]) -> Vec<Item> {
+/// Builds the item tree for the children of `parent` (`None` = top level).
+fn items_under(layers: &[LayerView], parent: Option<usize>) -> Vec<Item> {
     let mut out: Vec<Item> = Vec::new();
     for (i, l) in layers.iter().enumerate() {
+        if l.parent != parent {
+            continue;
+        }
+        let item = if l.group { Item::Group { view: i, children: items_under(layers, Some(i)) } } else { Item::Layer(i) };
         match out.last_mut() {
-            Some(Item::Clip { clipped, .. }) if l.clipped => clipped.push(i),
-            Some(last @ Item::Single(_)) if l.clipped && !layers[last_index(last)].clipped => {
-                let base = last_index(last);
-                *last = Item::Clip { base, clipped: vec![i] };
+            Some(Item::Clip { clipped, .. }) if l.clipped => clipped.push(item),
+            // A clipped item takes the item below as its base (unless that one is itself clipped).
+            Some(last) if l.clipped && !layers[last.head()].clipped => {
+                let base = std::mem::replace(last, Item::Layer(usize::MAX));
+                *last = Item::Clip { base: Box::new(base), clipped: vec![item] };
             }
-            _ => out.push(Item::Single(i)),
+            _ => out.push(item),
         }
     }
     out
 }
 
-fn last_index(item: &Item) -> usize {
-    match item {
-        Item::Single(i) => *i,
-        Item::Clip { base, .. } => *base,
+const TILE_EXTENT: wgpu::Extent3d = wgpu::Extent3d { width: TILE, height: TILE, depth_or_array_layers: 1 };
+
+/// Textures for one nesting level of isolated compositing.
+struct Level {
+    acc: [wgpu::Texture; 2],
+    acc_views: [wgpu::TextureView; 2],
+    _iso: [wgpu::Texture; 3],
+    iso_views: [wgpu::TextureView; 3],
+}
+
+impl Level {
+    fn new(gpu: &GpuContext, n: usize) -> Self {
+        let usage = wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::COPY_DST;
+        let acc = [tile_tex(gpu, &format!("acc {n}a"), usage), tile_tex(gpu, &format!("acc {n}b"), usage)];
+        let iso = [tile_tex(gpu, &format!("iso {n}a"), usage), tile_tex(gpu, &format!("iso {n}b"), usage), tile_tex(gpu, &format!("iso {n}c"), usage)];
+        let acc_views = [acc[0].create_view(&Default::default()), acc[1].create_view(&Default::default())];
+        let iso_views = [iso[0].create_view(&Default::default()), iso[1].create_view(&Default::default()), iso[2].create_view(&Default::default())];
+        Self { acc, acc_views, _iso: iso, iso_views }
     }
 }
 
-const TILE_EXTENT: wgpu::Extent3d = wgpu::Extent3d { width: TILE, height: TILE, depth_or_array_layers: 1 };
+/// Nesting levels: top level plus groups (MAX_GROUP_DEPTH) plus clipping groups inside them.
+const LEVELS: usize = crate::doc::layers::MAX_GROUP_DEPTH * 2 + 2;
 
 pub struct Compositor {
     canvas: UVec2,
@@ -102,12 +138,8 @@ pub struct Compositor {
     all_dirty: bool,
     last_stroke: HashSet<TileKey>,
     blend: BlendPipeline,
-    /// Ping-pong tiles for blend chains.
-    acc: [wgpu::Texture; 2],
-    acc_views: [wgpu::TextureView; 2],
-    /// Clipping groups: the masked base, then a ping-pong pair for the clipped layers.
-    _iso: [wgpu::Texture; 3],
-    iso_views: [wgpu::TextureView; 3],
+    /// Tile textures per nesting level (level 0 = the canvas, deeper = groups / clipping groups).
+    levels: Vec<Level>,
     mip_layout: wgpu::BindGroupLayout,
     mip: wgpu::RenderPipeline,
     sampler: wgpu::Sampler,
@@ -168,14 +200,7 @@ impl Compositor {
             .map(|l| texture.create_view(&wgpu::TextureViewDescriptor { base_mip_level: l, mip_level_count: Some(1), ..Default::default() }))
             .collect();
 
-        let acc_usage = wgpu::TextureUsages::TEXTURE_BINDING
-            | wgpu::TextureUsages::RENDER_ATTACHMENT
-            | wgpu::TextureUsages::COPY_SRC
-            | wgpu::TextureUsages::COPY_DST;
-        let acc = [tile_tex(gpu, "blend acc 0", acc_usage), tile_tex(gpu, "blend acc 1", acc_usage)];
-        let acc_views = [acc[0].create_view(&Default::default()), acc[1].create_view(&Default::default())];
-        let iso = [tile_tex(gpu, "clip base", acc_usage), tile_tex(gpu, "clip iso 0", acc_usage), tile_tex(gpu, "clip iso 1", acc_usage)];
-        let iso_views = [iso[0].create_view(&Default::default()), iso[1].create_view(&Default::default()), iso[2].create_view(&Default::default())];
+        let levels = (0..LEVELS).map(|n| Level::new(gpu, n)).collect();
         let mip_module = device.create_shader_module(wgpu::include_wgsl!("shaders/mip.wgsl"));
         let mip_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("mip"),
@@ -204,10 +229,7 @@ impl Compositor {
             all_dirty: true,
             last_stroke: HashSet::new(),
             blend: BlendPipeline::new(gpu, LAYER_FORMAT),
-            acc,
-            acc_views,
-            _iso: iso,
-            iso_views,
+            levels,
             mip_layout,
             mip,
             sampler: util::linear_sampler(gpu, wgpu::AddressMode::ClampToEdge),
@@ -266,13 +288,14 @@ impl Compositor {
         }
     }
 
-    /// Blends one source onto the running accumulator (`cur`; `start`, or transparent, before the
+    /// Blends one source onto level `lv`'s accumulator (`cur`; `start`, or transparent, before the
     /// first blend).
     #[allow(clippy::too_many_arguments)]
     fn push(
         &self,
         gpu: &GpuContext,
         enc: &mut wgpu::CommandEncoder,
+        lv: usize,
         cur: &mut Option<usize>,
         start: Option<&wgpu::TextureView>,
         src: &wgpu::TextureView,
@@ -280,66 +303,93 @@ impl Compositor {
         opacity: f32,
         mask: Option<&wgpu::TextureView>,
     ) {
+        let level = &self.levels[lv];
         let out = cur.map_or(0, |c| 1 - c);
         let dst = match *cur {
-            Some(c) => &self.acc_views[c],
+            Some(c) => &level.acc_views[c],
             None => start.unwrap_or(&self.blank_view),
         };
-        self.blend.encode(gpu, enc, dst, src, mask, None, &self.acc_views[out], mode, opacity);
+        self.blend.encode(gpu, enc, dst, src, mask, None, &level.acc_views[out], mode, opacity);
         *cur = Some(out);
     }
 
-    /// Composites `items` onto `start` for one tile. `active` overrides the source of one layer
-    /// (the active layer merged with the live stroke) and, when `on_mask`, its mask instead.
+    /// Renders one item at level `lv` into something to blend: (source, mode, opacity, mask).
+    /// Groups and clipping groups render into textures of deeper levels.
     #[allow(clippy::too_many_arguments)]
-    fn eval_items(
-        &self,
+    fn render_item<'s>(
+        &'s self,
         gpu: &GpuContext,
         enc: &mut wgpu::CommandEncoder,
+        lv: usize,
+        layers: &'s [LayerView<'s>],
+        item: &Item,
+        key: TileKey,
+        active: Option<(usize, &'s wgpu::TextureView, bool)>,
+    ) -> Option<(&'s wgpu::TextureView, BlendMode, f32, Option<&'s wgpu::TextureView>)> {
+        if lv + 1 >= self.levels.len() {
+            return None;
+        }
+        match item {
+            Item::Layer(i) => {
+                let l = &layers[*i];
+                if !l.shows() {
+                    return None;
+                }
+                let pixel = l.tiles.get(key).map(|t| &t.view);
+                let mask = l.mask.and_then(|m| m.get(key)).map(|t| &t.view);
+                let (src, mask) = match active {
+                    Some((a, v, false)) if a == *i => (v, mask),
+                    // Painting the mask: a disabled mask (None) shows nothing of it.
+                    Some((a, v, true)) if a == *i => (pixel?, l.mask.map(|_| v)),
+                    _ => (pixel?, mask),
+                };
+                Some((src, l.blend, l.opacity, mask))
+            }
+            Item::Group { view, children } => {
+                let g = &layers[*view];
+                if !g.shows() {
+                    return None;
+                }
+                let r = self.eval_items(gpu, enc, lv + 1, None, layers, children, key, active)?;
+                let mask = g.mask.and_then(|m| m.get(key)).map(|t| &t.view);
+                Some((&self.levels[lv + 1].acc_views[r], g.blend, g.opacity, mask))
+            }
+            Item::Clip { base, clipped } => {
+                let (src, mode, opacity, mask) = self.render_item(gpu, enc, lv + 1, layers, base, key, active)?;
+                let iso = &self.levels[lv].iso_views;
+                // Isolated: the masked base at full opacity, then clipped items inside its alpha.
+                self.blend.encode(gpu, enc, &self.blank_view, src, mask, None, &iso[0], BlendMode::Normal, 1.0);
+                let mut cur: Option<usize> = None;
+                for c in clipped {
+                    let Some((csrc, cmode, cop, cmask)) = self.render_item(gpu, enc, lv + 1, layers, c, key, active) else { continue };
+                    let out = cur.map_or(1, |k| 3 - k);
+                    self.blend.encode(gpu, enc, &iso[cur.unwrap_or(0)], csrc, cmask, Some(&iso[0]), &iso[out], cmode, cop);
+                    cur = Some(out);
+                }
+                Some((&iso[cur.unwrap_or(0)], mode, opacity, None))
+            }
+        }
+    }
+
+    /// Composites `items` onto `start` for one tile at level `lv`; returns the accumulator index
+    /// holding the result, or `None` when nothing was drawn. `active` overrides one layer's source
+    /// (the active layer merged with the live stroke), or its mask when `.2` is true.
+    #[allow(clippy::too_many_arguments)]
+    fn eval_items<'s>(
+        &'s self,
+        gpu: &GpuContext,
+        enc: &mut wgpu::CommandEncoder,
+        lv: usize,
         start: Option<&wgpu::TextureView>,
-        layers: &[LayerView],
+        layers: &'s [LayerView<'s>],
         items: &[Item],
         key: TileKey,
-        active: Option<(usize, &wgpu::TextureView, bool)>,
+        active: Option<(usize, &'s wgpu::TextureView, bool)>,
     ) -> Option<usize> {
-        // Source and mask views of layer `i` on this tile.
-        let views = |i: usize| -> Option<(&wgpu::TextureView, Option<&wgpu::TextureView>)> {
-            let l = &layers[i];
-            if !l.shows() {
-                return None;
-            }
-            let pixel = l.tiles.get(key).map(|t| &t.view);
-            let mask = l.mask.and_then(|m| m.get(key)).map(|t| &t.view);
-            match active {
-                Some((a, v, false)) if a == i => Some((v, mask)),
-                // Painting the mask: a disabled mask (None) shows nothing of it.
-                Some((a, v, true)) if a == i => pixel.map(|p| (p, l.mask.map(|_| v))),
-                _ => pixel.map(|p| (p, mask)),
-            }
-        };
         let mut cur = None;
         for item in items {
-            match item {
-                Item::Single(i) => {
-                    if let Some((src, mask)) = views(*i) {
-                        self.push(gpu, enc, &mut cur, start, src, layers[*i].blend, layers[*i].opacity, mask);
-                    }
-                }
-                Item::Clip { base, clipped } => {
-                    let Some((src, mask)) = views(*base) else { continue };
-                    // Isolated group: masked base at full opacity, clipped layers inside its alpha.
-                    self.blend.encode(gpu, enc, &self.blank_view, src, mask, None, &self.iso_views[0], BlendMode::Normal, 1.0);
-                    let mut iso: Option<usize> = None;
-                    for &c in clipped {
-                        let Some((csrc, cmask)) = views(c) else { continue };
-                        let out = iso.map_or(1, |k| 3 - k);
-                        let dst = &self.iso_views[iso.unwrap_or(0)];
-                        self.blend.encode(gpu, enc, dst, csrc, cmask, Some(&self.iso_views[0]), &self.iso_views[out], layers[c].blend, layers[c].opacity);
-                        iso = Some(out);
-                    }
-                    let group = &self.iso_views[iso.unwrap_or(0)];
-                    self.push(gpu, enc, &mut cur, start, group, layers[*base].blend, layers[*base].opacity, None);
-                }
+            if let Some((src, mode, opacity, mask)) = self.render_item(gpu, enc, lv, layers, item, key, active) {
+                self.push(gpu, enc, lv, &mut cur, start, src, mode, opacity, mask);
             }
         }
         cur
@@ -347,45 +397,19 @@ impl Compositor {
 
     /// Rebuilds one cache tile from `items`; removes it when nothing is there.
     fn rebuild_cache(gpu: &GpuContext, this: &Self, cache: &mut TileGrid, layers: &[LayerView], items: &[Item], key: TileKey, enc: &mut wgpu::CommandEncoder) {
-        let Some(result) = this.eval_items(gpu, enc, None, layers, items, key, None) else {
+        let Some(result) = this.eval_items(gpu, enc, 0, None, layers, items, key, None) else {
             cache.remove(key);
             return;
         };
         let tile = cache.get_or_alloc(gpu, key);
-        enc.copy_texture_to_texture(this.acc[result].as_image_copy(), tile.texture.as_image_copy(), TILE_EXTENT);
-    }
-
-    /// Recomputes dirty tiles (and the live stroke's tiles) and their mips.
-    /// `live_on_mask`: the live stroke paints the active layer's mask, not its pixels.
-    /// Like `eval_items`, continuing an existing accumulator `cur` (or from `start` when `None`).
-    #[allow(clippy::too_many_arguments)]
-    fn eval_items_from(
-        &self,
-        gpu: &GpuContext,
-        enc: &mut wgpu::CommandEncoder,
-        cur: Option<usize>,
-        start: Option<&wgpu::TextureView>,
-        layers: &[LayerView],
-        items: &[Item],
-        key: TileKey,
-    ) -> Option<usize> {
-        match cur {
-            None => self.eval_items(gpu, enc, start, layers, items, key, None),
-            Some(c) => {
-                // eval_items starts writing at acc[0]; move the accumulator out of the way first.
-                if c == 0 {
-                    enc.copy_texture_to_texture(self.acc[0].as_image_copy(), self.acc[1].as_image_copy(), TILE_EXTENT);
-                }
-                self.eval_items(gpu, enc, Some(&self.acc_views[1]), layers, items, key, None).or(Some(1))
-            }
-        }
+        enc.copy_texture_to_texture(this.levels[0].acc[result].as_image_copy(), tile.texture.as_image_copy(), TILE_EXTENT);
     }
 
     pub fn render(&mut self, gpu: &GpuContext, layers: &[LayerView], live: &[&StrokeRenderer], live_on_mask: bool) {
         let all = TileGrid::new(LAYER_FORMAT, self.canvas);
         let full = all.canvas_rect();
         let active = self.active.min(layers.len().saturating_sub(1));
-        let all_items = items(layers);
+        let all_items = items_under(layers, None);
         // The active layer's item (a clipping group when it is a base or clipped) is composited
         // live; the items below are cached, and the items above too while they are all plain.
         let ai = all_items.iter().position(|it| it.contains(active)).unwrap_or(0);
@@ -459,21 +483,27 @@ impl Compositor {
 
             let start = self.below.get(key);
             let override_src = active_src.filter(|_| !live.is_empty() || live_on_mask).map(|v| (active, v, live_on_mask));
-            let mut cur = self.eval_items(gpu, &mut enc, start.map(|t| &t.view), layers, active_item, key, override_src);
+            let start_view = start.map(|t| &t.view);
+            let mut cur = None;
+            for item in active_item {
+                if let Some((src, mode, op, mask)) = self.render_item(gpu, &mut enc, 0, layers, item, key, override_src) {
+                    self.push(gpu, &mut enc, 0, &mut cur, start_view, src, mode, op, mask);
+                }
+            }
             if above_cached {
                 if let Some(t) = self.above.get(key) {
-                    self.push(gpu, &mut enc, &mut cur, start.map(|t| &t.view), &t.view, BlendMode::Normal, 1.0, None);
+                    self.push(gpu, &mut enc, 0, &mut cur, start_view, &t.view, BlendMode::Normal, 1.0, None);
                 }
-            } else if !above_items.is_empty() {
-                let base = cur.map(|c| &self.acc_views[c]).or(start.map(|t| &t.view));
-                // Continue the chain from the current accumulator into the items above.
-                if let Some(r) = self.eval_items_from(gpu, &mut enc, cur, base, layers, above_items, key) {
-                    cur = Some(r);
+            } else {
+                for item in above_items {
+                    if let Some((src, mode, op, mask)) = self.render_item(gpu, &mut enc, 0, layers, item, key, None) {
+                        self.push(gpu, &mut enc, 0, &mut cur, start_view, src, mode, op, mask);
+                    }
                 }
             }
             let result = cur;
             let src_tex = match result {
-                Some(i) => &self.acc[i],
+                Some(i) => &self.levels[0].acc[i],
                 None => start.map_or(&self.blank_tex, |t| &t.texture),
             };
             let origin = key.origin();

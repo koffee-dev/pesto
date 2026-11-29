@@ -199,7 +199,7 @@ pub fn load(gpu: &GpuContext, path: &Path) -> Result<Document, FileError> {
             }
             None => meta.has_mask.then(|| TileGrid::new(LAYER_FORMAT, s.size)),
         };
-        layers.push(Layer { id: meta.id, kind: meta.kind, props: meta.props.clone(), pixels, mask });
+        layers.push(Layer { id: meta.id, kind: meta.kind, props: meta.props.clone(), pixels, mask, parent: meta.parent });
     }
     Ok(Document::from_parts(s.size, s.dpi, s.background, layers, s.active, s.next_name))
 }

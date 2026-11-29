@@ -145,6 +145,8 @@ pub struct Layer {
     pub pixels: Option<TileGrid>,
     /// Layer mask: alpha = hidden amount, so an empty mask is sparse and hides nothing.
     pub mask: Option<TileGrid>,
+    /// Group this layer is in (`None` = top level).
+    pub parent: Option<LayerId>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Error)]
@@ -155,6 +157,10 @@ pub enum DocError {
     LastLayer,
     #[error("no such layer")]
     NotFound,
+    #[error("layers to group must be in the same group")]
+    NotSiblings,
+    #[error("groups can nest at most {0} deep")]
+    TooDeep(u32),
 }
 
 /// Why a stroke can't start on a layer (shown to the user).
@@ -214,7 +220,7 @@ impl Document {
         self.next_id += 1;
         let props = LayerProps::named(format!("Layer {}", self.next_name));
         self.next_name += 1;
-        Layer { id, kind: LayerKind::Pixel, props, pixels: Some(TileGrid::new(LAYER_FORMAT, self.size)), mask: None }
+        Layer { id, kind: LayerKind::Pixel, props, pixels: Some(TileGrid::new(LAYER_FORMAT, self.size)), mask: None, parent: None }
     }
 
     /// The tile grid an id addresses: a layer's pixels, or its mask for [`LayerId::mask`] ids.
@@ -228,19 +234,22 @@ impl Document {
         if id.is_mask() { l.mask.as_mut() } else { l.pixels.as_mut() }
     }
 
-    /// The pixel layers as the compositor sees them, bottom to top.
+    /// Every layer as the compositor sees it, bottom to top (groups have no tiles of their own).
     pub fn layer_views(&self) -> Vec<crate::gpu::composite::LayerView<'_>> {
+        static EMPTY: std::sync::OnceLock<TileGrid> = std::sync::OnceLock::new();
+        let empty = EMPTY.get_or_init(|| TileGrid::new(LAYER_FORMAT, UVec2::ONE));
         self.layers
             .iter()
-            .filter_map(|l| {
-                l.pixels.as_ref().map(|p| crate::gpu::composite::LayerView {
-                    tiles: p,
-                    visible: l.props.visible,
-                    opacity: l.props.opacity,
-                    blend: l.props.blend,
-                    mask: if l.props.mask_enabled { l.mask.as_ref() } else { None },
-                    clipped: l.props.clipped,
-                })
+            .filter(|l| l.pixels.is_some() || l.kind == LayerKind::Group)
+            .map(|l| crate::gpu::composite::LayerView {
+                tiles: l.pixels.as_ref().unwrap_or(empty),
+                visible: l.props.visible,
+                opacity: l.props.opacity,
+                blend: l.props.blend,
+                mask: if l.props.mask_enabled { l.mask.as_ref() } else { None },
+                clipped: l.props.clipped,
+                group: l.kind == LayerKind::Group,
+                parent: l.parent.and_then(|p| self.layers.iter().filter(|x| x.pixels.is_some() || x.kind == LayerKind::Group).position(|x| x.id == p)),
             })
             .collect()
     }
@@ -272,13 +281,22 @@ impl Document {
             return Err(DocError::LayerLimit(limit));
         }
         let idx = self.index_of(above).ok_or(DocError::NotFound)?;
-        let layer = self.new_pixel_layer();
+        let mut layer = self.new_pixel_layer();
+        // Same group as the layer it goes above.
+        layer.parent = self.layers[idx].parent;
         let id = layer.id;
         self.layers.insert(idx + 1, layer);
         Ok(id)
     }
 
     /// Inserts an existing layer at `index` (undo of delete, file loading, import).
+    /// A fresh layer id.
+    pub(crate) fn alloc_id(&mut self) -> u64 {
+        let id = self.next_id;
+        self.next_id += 1;
+        id
+    }
+
     pub fn insert_layer(&mut self, index: usize, layer: Layer) {
         self.next_id = self.next_id.max(layer.id.0 + 1);
         self.layers.insert(index.min(self.layers.len()), layer);
@@ -333,7 +351,7 @@ impl Document {
             background: self.background,
             active: self.active,
             next_name: self.next_name,
-            layers: self.layers.iter().map(|l| LayerMeta { id: l.id, kind: l.kind, props: l.props.clone(), has_mask: l.mask.is_some() }).collect(),
+            layers: self.layers.iter().map(|l| LayerMeta { id: l.id, kind: l.kind, props: l.props.clone(), has_mask: l.mask.is_some(), parent: l.parent }).collect(),
         }
     }
 
@@ -347,6 +365,7 @@ impl Document {
                     let mut l = old.swap_remove(i);
                     l.kind = meta.kind;
                     l.props = meta.props.clone();
+                    l.parent = meta.parent;
                     if meta.has_mask != l.mask.is_some() {
                         l.mask = meta.has_mask.then(|| TileGrid::new(LAYER_FORMAT, self.size));
                     }
@@ -358,6 +377,7 @@ impl Document {
                     props: meta.props.clone(),
                     pixels: (meta.kind == LayerKind::Pixel).then(|| TileGrid::new(LAYER_FORMAT, self.size)),
                     mask: meta.has_mask.then(|| TileGrid::new(LAYER_FORMAT, self.size)),
+                    parent: meta.parent,
                 },
             };
             self.next_id = self.next_id.max(meta.id.0 + 1);
@@ -377,6 +397,8 @@ pub struct LayerMeta {
     pub props: LayerProps,
     #[serde(default)]
     pub has_mask: bool,
+    #[serde(default)]
+    pub parent: Option<LayerId>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
