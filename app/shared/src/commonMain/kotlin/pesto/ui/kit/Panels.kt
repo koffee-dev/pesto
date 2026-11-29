@@ -18,6 +18,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
@@ -45,6 +46,7 @@ fun FloatingPanel(
     defaultOffset: DpOffset,
     positions: PanelPositions,
     modifier: Modifier = Modifier,
+    handleWidth: Dp = 36.dp,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val pos = positions.get(id) ?: defaultOffset
@@ -76,7 +78,7 @@ fun FloatingPanel(
                             }
                         },
                     contentAlignment = Alignment.Center,
-                ) { Box(Modifier.size(36.dp, 4.dp).clip(CircleShape).background(Fresco.colors.chip)) }
+                ) { Box(Modifier.size(handleWidth, 3.dp).clip(CircleShape).background(Fresco.colors.chip)) }
                 if (title != null) {
                     FrescoText(title, Modifier.padding(start = 16.dp, end = 16.dp, bottom = 8.dp),
                         style = Fresco.type.row.copy(fontWeight = FontWeight.SemiBold))

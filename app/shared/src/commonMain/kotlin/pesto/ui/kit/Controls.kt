@@ -60,6 +60,7 @@ fun Well(
     onOpen: () -> Unit,
     modifier: Modifier = Modifier,
     dpPerUnit: Float = 2f,
+    preview: (@Composable () -> Unit)? = null,
 ) {
     val c = Fresco.colors
     val current by rememberUpdatedState(value)
@@ -93,6 +94,7 @@ fun Well(
         contentAlignment = Alignment.Center,
     ) {
         when {
+            preview != null -> preview()
             icon != null && valueText.isEmpty() -> FrescoIcon(icon, null)
             icon != null -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 FrescoText(valueText, style = Fresco.type.secondary, color = c.text)

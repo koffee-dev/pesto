@@ -57,6 +57,10 @@ class ViewController(var snapAngleDeg: Float) {
     var view = ViewTransform()
         private set
     private var rawRotation = 0f
+    private var upright = true
+
+    /** Called when a rotation gesture snaps the canvas back to upright (for a haptic tick). */
+    var onSnap: () -> Unit = {}
 
     private fun snapped(raw: Float): Float {
         val w = wrapAngle(raw)
@@ -67,6 +71,7 @@ class ViewController(var snapAngleDeg: Float) {
         val zoom = (min(viewportW / canvasW, viewportH / canvasH) * FIT_MARGIN).coerceIn(MIN_ZOOM, MAX_ZOOM)
         view = ViewTransform(viewportW / 2 - canvasW / 2 * zoom, viewportH / 2 - canvasH / 2 * zoom, zoom, 0f, false)
         rawRotation = 0f
+        upright = true
     }
 
     /** Keeps the canvas point under (px, py) there while changing zoom/rotation/flip. */
@@ -81,6 +86,9 @@ class ViewController(var snapAngleDeg: Float) {
         view = view.copy(panX = view.panX + n.panDx, panY = view.panY + n.panDy)
         rawRotation += n.rotation
         val rotation = snapped(rawRotation)
+        val nowUpright = rotation == 0f
+        if (nowUpright && !upright) onSnap()
+        upright = nowUpright
         withAnchor(n.pivotX, n.pivotY) { it.copy(zoom = (it.zoom * n.scale).coerceIn(MIN_ZOOM, MAX_ZOOM), rotation = rotation) }
     }
 
@@ -88,6 +96,7 @@ class ViewController(var snapAngleDeg: Float) {
 
     fun resetRotation(pivotX: Float, pivotY: Float) {
         rawRotation = 0f
+        upright = true
         withAnchor(pivotX, pivotY) { it.copy(rotation = 0f) }
     }
 }

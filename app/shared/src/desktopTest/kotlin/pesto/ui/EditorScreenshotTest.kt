@@ -13,6 +13,8 @@ import pesto.canvas.PenSource
 import pesto.engine.Commands
 import pesto.engine.EngineConfig
 import pesto.engine.NativeEngine
+import pesto.ui.editor.EditorScreen
+import pesto.ui.theme.FrescoTheme
 import java.io.File
 import java.nio.file.Files
 import kotlin.test.Test
@@ -20,7 +22,7 @@ import kotlin.test.assertTrue
 
 /**
  * Renders the real editor (engine included) headlessly, draws a stroke through the UI, and writes
- * `build/screenshots/editor-shell.png` for review.
+ * `build/screenshots/editor-chrome.png` for review.
  */
 @OptIn(ExperimentalComposeUiApi::class)
 class EditorScreenshotTest {
@@ -39,23 +41,25 @@ class EditorScreenshotTest {
             }
             model.state.selectBrush("pesto.sketch.pencil")
             model.state.setSize(14f)
-            ImageComposeScene(1280, 800, Density(1f)) {
-                EditorScreen(model.state, "Sketch", onHome = {}, onDebug = {}) { m ->
-                    DesktopCanvasHost(engine, model.controller, PenSource(engine), { DragMode.Draw }, { Offset.Zero }, m)
+            ImageComposeScene(1920, 1052, Density(1f)) {
+                FrescoTheme {
+                    EditorScreen(model.state, model.ui, "Untitled - November 29, 2026 8.33.49", onHome = {}, onSettings = {}) { m ->
+                        DesktopCanvasHost(engine, model.controller, PenSource(engine), { DragMode.Draw }, { Offset.Zero }, m)
+                    }
                 }
             }.use { scene ->
                 var t = 0L
                 fun frame() = run { t += 16_000_000L; engine.sync(); engine.pollEvents().forEach(model.state::onEvent); scene.render(t) }
                 repeat(3) { frame() }
-                scene.sendPointerEvent(PointerEventType.Press, Offset(300f, 400f))
+                scene.sendPointerEvent(PointerEventType.Press, Offset(500f, 400f))
                 for (i in 1..40) {
-                    scene.sendPointerEvent(PointerEventType.Move, Offset(300f + i * 15f, 400f + kotlin.math.sin(i / 5f) * 80f))
+                    scene.sendPointerEvent(PointerEventType.Move, Offset(500f + i * 15f, 400f + kotlin.math.sin(i / 5f) * 80f))
                     frame()
                 }
-                scene.sendPointerEvent(PointerEventType.Release, Offset(900f, 400f))
+                scene.sendPointerEvent(PointerEventType.Release, Offset(1100f, 400f))
                 var image = frame()
                 repeat(6) { image = frame() }
-                val out = File("build/screenshots").apply { mkdirs() }.resolve("editor-shell.png")
+                val out = File("build/screenshots").apply { mkdirs() }.resolve("editor-chrome.png")
                 out.writeBytes(image.encodeToData(EncodedImageFormat.PNG)!!.bytes)
                 assertTrue(out.length() > 0)
             }

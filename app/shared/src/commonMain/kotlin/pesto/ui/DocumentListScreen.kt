@@ -87,7 +87,7 @@ fun DocumentListScreen(
                         val bmp = remember(doc.thumbnail) { doc.thumbnail?.let(::decodeImage) }
                         bmp?.let { Image(it, doc.name, Modifier.fillMaxSize().padding(6.dp)) }
                         Box(Modifier.align(Alignment.TopEnd).padding(4.dp)) {
-                            IconButton(Glyph.Trash, { confirmDelete = doc }, size = 32.dp)
+                            pesto.ui.kit.IconButton(pesto.ui.icons.FrescoIcons.Trash, "Delete", { confirmDelete = doc }, size = 32.dp)
                         }
                     }
                     Text(doc.name, color = PestoColors.Text, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 6.dp))

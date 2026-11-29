@@ -76,6 +76,7 @@ fun IconButton(
     hasSubmenu: Boolean = false,
     onLongPress: (() -> Unit)? = null,
     size: Dp = 40.dp,
+    iconSize: Dp = 24.dp,
 ) {
     val c = Fresco.colors
     Box(
@@ -88,7 +89,7 @@ fun IconButton(
             .alpha(if (enabled) 1f else 0.35f),
         contentAlignment = Alignment.Center,
     ) {
-        FrescoIcon(icon, contentDescription, tint = if (selected) c.iconSelected else c.icon)
+        FrescoIcon(icon, contentDescription, tint = if (selected) c.iconSelected else c.icon, size = iconSize)
         if (hasSubmenu) SubmenuTriangle(Modifier.align(Alignment.BottomEnd), if (selected) c.iconSelected else c.icon)
     }
 }
@@ -114,7 +115,7 @@ fun ToolButton(
             ),
         contentAlignment = Alignment.Center,
     ) {
-        FrescoIcon(icon, contentDescription, tint = if (selected) c.iconSelected else c.icon)
+        FrescoIcon(icon, contentDescription, tint = if (selected) c.iconSelected else c.icon, size = 24.dp)
         if (hasSubmenu) SubmenuTriangle(Modifier.align(Alignment.BottomEnd), if (selected) c.iconSelected else c.icon)
     }
 }

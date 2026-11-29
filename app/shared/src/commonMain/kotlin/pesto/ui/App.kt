@@ -15,7 +15,12 @@ import pesto.engine.Commands
 import pesto.engine.EngineApi
 import pesto.engine.EngineEvent
 import pesto.input.GestureConfig
+import pesto.platform.Haptics
 import pesto.state.EditorState
+import pesto.ui.editor.EditorScreen
+import pesto.ui.editor.UiState
+import pesto.ui.theme.FrescoTheme
+import kotlin.math.roundToInt
 
 /** What the shared UI needs from the platform. */
 class AppHost(
@@ -32,9 +37,13 @@ private enum class Screen { Home, Editor }
 /** Creates the editor state and canvas controller the app and its platform host share. */
 class AppModel(val engine: EngineApi) {
     val state = EditorState(engine)
+    val ui = UiState()
     val controller = CanvasController(engine, GestureConfig(), snapAngleDeg = 5f).apply {
         onStrokeStart = state::beginStroke
         onStrokeEnd = state::endStroke
+        onViewChanged = { state.zoomPercent = (it.zoom * 100f).roundToInt() }
+        onHover = { x, y -> state.hover = if (x != null && y != null) x to y else null }
+        onRotationSnap = Haptics::tick
     }
 }
 
@@ -43,7 +52,7 @@ fun App(
     model: AppModel,
     host: AppHost,
     canvas: @Composable (Modifier) -> Unit,
-    onDebug: () -> Unit = {},
+    onSettings: () -> Unit = {},
 ) {
     val engine = model.engine
     val state = model.state
@@ -68,7 +77,7 @@ fun App(
         screen = Screen.Editor
     }
 
-    Box(Modifier.fillMaxSize()) {
+    FrescoTheme(dark = model.ui.dark) { Box(Modifier.fillMaxSize()) {
         when (screen) {
             Screen.Home -> DocumentListScreen(
                 documents = documents,
@@ -85,6 +94,7 @@ fun App(
             )
             Screen.Editor -> EditorScreen(
                 state = state,
+                ui = model.ui,
                 documentName = state.documentPath.substringAfterLast('/').substringAfterLast('\\').removeSuffix(".pesto"),
                 onHome = {
                     engine.command(Commands.save())
@@ -92,9 +102,9 @@ fun App(
                     documents = host.listDocuments()
                     screen = Screen.Home
                 },
-                onDebug = onDebug,
+                onSettings = onSettings,
                 canvas = canvas,
             )
         }
-    }
+    } }
 }

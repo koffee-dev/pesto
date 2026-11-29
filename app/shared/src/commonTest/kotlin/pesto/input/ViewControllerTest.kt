@@ -59,4 +59,16 @@ class ViewControllerTest {
         assertEquals(123f, sx, 1e-2f)
         assertEquals(456f, sy, 1e-2f)
     }
+
+    @Test
+    fun snappingBackToUprightCallsOnSnapOnce() {
+        var snaps = 0
+        val v = ViewController(snapAngleDeg = 5f).apply { onSnap = { snaps++ } }
+        v.navigate(GestureAction.Navigate(0f, 0f, 1f, deg(20f), 0f, 0f))
+        assertEquals(0, snaps)
+        v.navigate(GestureAction.Navigate(0f, 0f, 1f, deg(-17f), 0f, 0f))
+        assertEquals(1, snaps)
+        v.navigate(GestureAction.Navigate(0f, 0f, 1f, deg(-1f), 0f, 0f))
+        assertEquals(1, snaps, "staying snapped does not tick again")
+    }
 }

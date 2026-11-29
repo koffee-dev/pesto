@@ -25,8 +25,8 @@ use std::time::Instant;
 
 /// Undo data kept in memory before older strokes spill to disk.
 pub const UNDO_BUDGET_BYTES: usize = 512 << 20;
-/// Colour around the canvas (premultiplied). Restyled in the Fresco UI project.
-pub const CANVAS_SURROUND: [f32; 4] = [0.18, 0.18, 0.19, 1.0];
+/// Colour around the canvas: Fresco's workspace grey #252525 (sRGB-encoded; the view target is non-sRGB).
+pub const CANVAS_SURROUND: [f32; 4] = [37.0 / 255.0, 37.0 / 255.0, 37.0 / 255.0, 1.0];
 /// Swapchain frames in flight. 1 stalls acquisition on some drivers (seen on the emulator);
 /// whether 1 is safe on the MovinkPad's Mali GPU is a device check.
 const SURFACE_FRAME_LATENCY: u32 = 2;

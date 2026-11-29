@@ -52,6 +52,16 @@ class EditorState(private val engine: EngineApi, haptics: () -> Unit = pesto.pla
         private set
     var tool by mutableStateOf(Tool.Brush)
         private set
+    /** Tool selected in the left column (the engine-facing [tool] follows it). */
+    var frescoTool by mutableStateOf(FrescoTool.PixelBrush)
+        private set
+    /** True once the document has changes that are not saved yet. */
+    var unsaved by mutableStateOf(false)
+        private set
+    /** View zoom for the top-bar chip. */
+    var zoomPercent by mutableStateOf(100)
+    /** Pen/mouse hover point over the canvas in canvas-host px (null = not hovering). */
+    var hover by mutableStateOf<Pair<Float, Float>?>(null)
     var brushId by mutableStateOf("")
         private set
     var eraserId by mutableStateOf("")
@@ -106,8 +116,10 @@ class EditorState(private val engine: EngineApi, haptics: () -> Unit = pesto.pla
             is EngineEvent.UndoState -> {
                 canUndo = e.canUndo
                 canRedo = e.canRedo
+                unsaved = unsaved || e.canUndo || e.canRedo
             }
             is EngineEvent.DocumentOpened -> {
+                unsaved = false
                 documentSize = e.width to e.height
                 documentPath = e.path
                 thumbnails = emptyMap()
@@ -125,11 +137,12 @@ class EditorState(private val engine: EngineApi, haptics: () -> Unit = pesto.pla
                 frameStats.add(clockMs(), e.inputToPresentMs, e.frameMs)
             }
             is EngineEvent.BrushPreset -> brushPreset = e.json
-            is EngineEvent.Saved, is EngineEvent.Exported -> {}
+            is EngineEvent.Saved -> unsaved = false
+            is EngineEvent.Exported -> {}
         }
     }
 
-    private val shortcutTool: FrescoTool get() = if (tool == Tool.Eraser) FrescoTool.Eraser else FrescoTool.PixelBrush
+    private val shortcutTool: FrescoTool get() = frescoTool
 
     /** Brush tool with the Touch Shortcut held (or locked): erase with the current brush. */
     private val shortcutErases: Boolean
@@ -167,7 +180,35 @@ class EditorState(private val engine: EngineApi, haptics: () -> Unit = pesto.pla
 
     fun selectTool(t: Tool) {
         tool = t
+        frescoTool = if (t == Tool.Eraser) FrescoTool.Eraser else FrescoTool.PixelBrush
         sendBrush()
+    }
+
+    /**
+     * Selects a left-column tool. Returns false (and changes nothing) for tools whose engine feature
+     * is not built yet; the UI then shows Fresco's "arrives later" toast.
+     */
+    fun selectFrescoTool(t: FrescoTool): Boolean {
+        if (!t.built) return false
+        when (t) {
+            FrescoTool.PixelBrush -> selectTool(Tool.Brush)
+            FrescoTool.Eraser -> selectTool(Tool.Eraser)
+            FrescoTool.Color -> {}
+            else -> frescoTool = t
+        }
+        return true
+    }
+
+    private val activeLayerInfo: LayerInfo? get() = layers.firstOrNull { it.id == activeLayer }
+
+    /** Fresco's Paint Inside: painting is limited to the active layer's existing pixels (alpha lock). */
+    val paintInside: Boolean get() = activeLayerInfo?.alphaLock == true
+
+    /** Toggles Paint Inside and returns the new value. */
+    fun togglePaintInside(): Boolean {
+        val on = !paintInside
+        activeLayerInfo?.let { engine.command(Commands.setLayerProps(it.id, it.props().copy(alphaLock = on))) }
+        return on
     }
 
     /** Selects a brush for the current tool (an eraser brush while erasing, a paint brush otherwise). */

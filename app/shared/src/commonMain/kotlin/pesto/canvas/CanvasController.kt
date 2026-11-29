@@ -49,6 +49,17 @@ class CanvasController(
     var onStrokeStart: () -> Unit = {}
     var onStrokeEnd: () -> Unit = {}
 
+    /** Called after every view change (pan, zoom, rotation, flip, fit). */
+    var onViewChanged: (ViewTransform) -> Unit = {}
+
+    /** Pen/mouse hover position in canvas-host px, or null when the pointer leaves. */
+    var onHover: (Float?, Float?) -> Unit = { _, _ -> }
+
+    /** Rotation snapped back to upright. */
+    var onRotationSnap: () -> Unit
+        get() = viewController.onSnap
+        set(v) { viewController.onSnap = v }
+
     /** Called whenever something changed that needs a new frame. */
     var onNeedsFrame: () -> Unit = {}
 
@@ -106,6 +117,7 @@ class CanvasController(
     private fun pushView() {
         val v = viewController.view
         engine.command(Commands.view(v.panX, v.panY, v.zoom, v.rotation, v.flipX))
+        onViewChanged(v)
         onNeedsFrame()
     }
 
@@ -114,6 +126,12 @@ class CanvasController(
      * pointer id for this event, in screen px; [predicted] holds predicted samples for the pen.
      */
     fun handle(event: PointerEvent, samples: Map<Long, List<RawSample>>, predicted: Map<Long, List<RawSample>> = emptyMap()) {
+        when (event) {
+            is PointerEvent.HoverMove -> onHover(event.p.x, event.p.y)
+            is PointerEvent.HoverExit -> onHover(null, null)
+            is PointerEvent.Down -> onHover(null, null)
+            else -> {}
+        }
         for (action in classifier.onEvent(event)) {
             when (action) {
                 is GestureAction.StrokeBegin -> {
