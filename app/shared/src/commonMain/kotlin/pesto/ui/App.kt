@@ -53,6 +53,20 @@ class AppModel(val engine: EngineApi) {
         pickMode = { state.pickMode }
         onPick = state::pick
     }
+
+    /**
+     * Routes one engine event. Events that mean the picture changed request a frame: the canvas
+     * renders on demand, and commands sent outside the canvas (Undo button, layer menu, layer
+     * properties) would otherwise only show on the next touch.
+     */
+    fun onEngineEvent(e: EngineEvent) {
+        state.onEvent(e)
+        when (e) {
+            is EngineEvent.DocumentOpened -> controller.setDocumentSize(e.width, e.height) // fits, which redraws
+            is EngineEvent.UndoState, is EngineEvent.LayersChanged, is EngineEvent.Recovered -> controller.onNeedsFrame()
+            else -> {}
+        }
+    }
 }
 
 @Composable
@@ -73,8 +87,7 @@ fun App(
             withFrameNanos { }
             controller.tick()
             for (e in engine.pollEvents()) {
-                state.onEvent(e)
-                if (e is EngineEvent.DocumentOpened) controller.setDocumentSize(e.width, e.height)
+                model.onEngineEvent(e)
                 if (e is EngineEvent.Saved && screen == Screen.Home) documents = host.listDocuments()
             }
         }
