@@ -29,9 +29,19 @@ data class LayerProps(
     val alphaLock: Boolean,
     val opacity: Float,
     val blend: String = "Normal",
+    val maskEnabled: Boolean = true,
+    val clipped: Boolean = false,
+    val collapsed: Boolean = false,
 )
 
-fun LayerInfo.props() = LayerProps(name, visible, locked, alphaLock, opacity, blend)
+fun LayerInfo.props() = LayerProps(name, visible, locked, alphaLock, opacity, blend, maskEnabled, clipped, collapsed)
+
+/** Engine names of Fresco's blend modes, in menu order (see `BlendMode` in the engine). */
+val EngineBlendModes = listOf(
+    "Normal", "Multiply", "Darken", "ColorBurn", "LinearBurn", "Lighten", "Screen", "ColorDodge", "LinearDodge",
+    "Overlay", "SoftLight", "HardLight", "VividLight", "LinearLight", "PinLight", "HardMix", "Difference", "Exclusion",
+    "Subtract", "Divide", "Hue", "Saturation", "Color", "Luminosity",
+)
 
 /** Builds command JSON in the engine's (serde externally tagged) encoding. */
 object Commands {
@@ -107,6 +117,33 @@ object Commands {
     fun duplicateLayer(id: Long) = layer(buildJsonObject { put("Duplicate", buildJsonObject { put("id", id) }) })
     fun mergeDown(id: Long) = layer(buildJsonObject { put("MergeDown", buildJsonObject { put("id", id) }) })
     fun hideOthers(id: Long) = layer(buildJsonObject { put("HideOthers", buildJsonObject { put("id", id) }) })
+    private fun ids(v: Collection<Long>) = buildJsonArray { v.forEach { add(it) } }
+    fun createMask(id: Long, fromContents: Boolean) = layer(buildJsonObject {
+        put("CreateMask", buildJsonObject { put("id", id); put("from_contents", fromContents) })
+    })
+    fun deleteMask(id: Long) = layer(buildJsonObject { put("DeleteMask", buildJsonObject { put("id", id) }) })
+    fun applyMask(id: Long) = layer(buildJsonObject { put("ApplyMask", buildJsonObject { put("id", id) }) })
+    /** [target]: "Pixels" or "Mask". */
+    fun setEditTarget(target: String) = layer(buildJsonObject { put("SetEditTarget", target) })
+    fun group(layerIds: Collection<Long>) = layer(buildJsonObject { put("Group", buildJsonObject { put("ids", ids(layerIds)) }) })
+    fun ungroup(id: Long) = layer(buildJsonObject { put("Ungroup", buildJsonObject { put("id", id) }) })
+    fun moveInto(id: Long, group: Long?, index: Int) = layer(buildJsonObject {
+        put("MoveInto", buildJsonObject {
+            put("id", id)
+            put("group", group?.let { JsonPrimitive(it) } ?: kotlinx.serialization.json.JsonNull)
+            put("index", index)
+        })
+    })
+    fun mergeMany(layerIds: Collection<Long>) = layer(buildJsonObject { put("MergeMany", buildJsonObject { put("ids", ids(layerIds)) }) })
+    fun deleteMany(layerIds: Collection<Long>) = layer(buildJsonObject { put("DeleteMany", buildJsonObject { put("ids", ids(layerIds)) }) })
+    fun setVisibleMany(layerIds: Collection<Long>, visible: Boolean) = layer(buildJsonObject {
+        put("SetVisibleMany", buildJsonObject { put("ids", ids(layerIds)); put("visible", visible) })
+    })
+    fun copyLayer(id: Long) = layer(buildJsonObject { put("Copy", buildJsonObject { put("id", id) }) })
+    fun cutLayer(id: Long) = layer(buildJsonObject { put("Cut", buildJsonObject { put("id", id) }) })
+    fun pasteLayer() = layer(JsonPrimitive("Paste"))
+    fun setBackground(r: Float, g: Float, b: Float, a: Float) = tagged("SetBackground", floats(r, g, b, a))
+    fun requestLayers() = unit("RequestLayers")
 
     /** Brush card preview (fixed S-curve) as PNG; answered by [EngineEvent.BrushPreview]. */
     fun renderBrushPreview(id: String, width: Int, height: Int, sizePx: Float, r: Float, g: Float, b: Float, a: Float) =
@@ -150,6 +187,9 @@ object Commands {
                 put("alpha_lock", p.alphaLock)
                 put("opacity", p.opacity)
                 put("blend", p.blend)
+                put("mask_enabled", p.maskEnabled)
+                put("clipped", p.clipped)
+                put("collapsed", p.collapsed)
             })
         })
     })

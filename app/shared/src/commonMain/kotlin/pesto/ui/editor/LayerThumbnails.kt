@@ -20,6 +20,8 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.zIndex
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
 import kotlin.math.roundToInt
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -48,9 +50,11 @@ private val Pitch = 73.dp
  * engine lists layers bottom to top). Long-press and drag a thumbnail to reorder.
  */
 @Composable
-fun LayerThumbnails(state: EditorState, modifier: Modifier = Modifier) {
+fun LayerThumbnails(state: EditorState, ui: UiState, modifier: Modifier = Modifier) {
     LaunchedEffect(state.layers, state.canUndo, state.canRedo) { state.requestThumbnails(124) }
-    val shown = state.layers.asReversed()
+    // Top-level entries only: a group shows as one thumbnail (its contents live in the Layers panel).
+    val top = state.layers.filter { it.parent == null }
+    val shown = top.asReversed()
     var dragId by remember { mutableStateOf<Long?>(null) }
     var dragDy by remember { mutableStateOf(0f) }
     val pitchPx = with(LocalDensity.current) { Pitch.toPx() }
@@ -70,7 +74,7 @@ fun LayerThumbnails(state: EditorState, modifier: Modifier = Modifier) {
                             onDragEnd = {
                                 val target = (uiIndex + (dragDy / pitchPx).roundToInt()).coerceIn(0, shown.size - 1)
                                 if (target != uiIndex) {
-                                    state.moveLayer(layer.id, shown.size - 1 - target)
+                                    state.moveLayer(layer.id, state.layers.indexOfFirst { it.id == shown[target].id })
                                     state.hapticTick()
                                 }
                                 dragId = null; dragDy = 0f
@@ -80,7 +84,8 @@ fun LayerThumbnails(state: EditorState, modifier: Modifier = Modifier) {
                     },
             ) { state.selectLayer(layer.id) }
         }
-        PaperThumbnail()
+        var paperAnchor by remember { mutableStateOf(androidx.compose.ui.geometry.Rect.Zero) }
+        PaperThumbnail(state.paperColor, Modifier.onGloballyPositioned { paperAnchor = it.boundsInWindow() }) { ui.openPaperColor(paperAnchor) }
     }
 }
 
@@ -94,7 +99,11 @@ private fun Thumbnail(layer: LayerInfo, png: ByteArray?, selected: Boolean, modi
                 .then(if (selected) Modifier.border(2.dp, Fresco.colors.accent).padding(2.dp).border(1.dp, SelectedInner) else Modifier),
         ) {
             Checkerboard(Modifier.matchParentSize())
-            if (bitmap != null) Image(bitmap, "Layer ${layer.name}", Modifier.matchParentSize(), contentScale = ContentScale.Fit)
+            if (layer.isGroup) {
+                Box(Modifier.matchParentSize().background(Fresco.colors.chip).semanticsLabel("Layer ${layer.name}"), contentAlignment = Alignment.Center) {
+                    FrescoIcon(FrescoIcons.Layers, null, size = 28.dp)
+                }
+            } else if (bitmap != null) Image(bitmap, "Layer ${layer.name}", Modifier.matchParentSize(), contentScale = ContentScale.Fit)
             else Box(Modifier.matchParentSize().semanticsLabel("Layer ${layer.name}"))
         }
         if (!layer.visible) {
@@ -106,11 +115,12 @@ private fun Thumbnail(layer: LayerInfo, png: ByteArray?, selected: Boolean, modi
     }
 }
 
-/** The document's paper, shown below the layers with Fresco's background badge. */
+/** The document's paper, shown below the layers with Fresco's background badge; tap to recolour. */
 @Composable
-private fun PaperThumbnail() {
-    Box(Modifier.size(FrescoMetrics.thumb).semanticsLabel("Background")) {
-        Box(Modifier.matchParentSize().background(Color.White))
+private fun PaperThumbnail(color: pesto.state.Hsva, modifier: Modifier, onClick: () -> Unit) {
+    Box(modifier.size(FrescoMetrics.thumb).semanticsLabel("Background")
+        .clickable(interactionSource = null, indication = null, role = Role.Button, onClick = onClick)) {
+        Box(Modifier.matchParentSize().background(color.toColor()))
         Box(
             Modifier.align(Alignment.CenterStart).offset(x = (-6).dp).size(13.dp)
                 .clip(CircleShape).background(Fresco.colors.chrome).border(1.dp, Fresco.colors.icon, CircleShape),

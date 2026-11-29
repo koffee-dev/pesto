@@ -81,22 +81,70 @@ class LayersUiTest {
         assertTrue("\"opacity\":0.99" in sent.single(), sent.single())
     }
 
-    @Test fun blendModeDropdownShowsOnlyNormalEnabled() = editor {
-        onNodeWithContentDescription("Layer properties").performClick()
-        onNodeWithText("Normal").performClick()
-        val before = engine.commands.size
-        onNodeWithText("Multiply").performClick()
-        assertEquals(before, engine.commands.size)
-    }
 
     @Test fun layerActionsMenuMatchesFrescoOrder() = editor {
         onNodeWithContentDescription("More").performClick()
         val labels = listOf("Add layer", "Hide layer", "Hide all other layers", "Delete layer", "Paste from clipboard", "Select multiple",
-            "Duplicate layer", "Copy layer", "Cut layer", "Lock layer", "Clear layer", "Convert to pixel layer", "Merge down")
+            "Duplicate layer", "Copy layer", "Cut layer", "Create empty mask", "Mask layer contents", "Create clipping mask",
+            "Lock layer", "Clear layer", "Group layer", "Convert to pixel layer", "Merge down")
         val tops = labels.map { top -> onNodeWithText(top).fetchSemanticsNode().boundsInRoot.top }
         assertEquals(tops.sorted(), tops)
-        for (enabled in listOf("Duplicate layer", "Merge down", "Hide all other layers")) onNodeWithText(enabled).assertIsEnabled()
-        for (disabled in listOf("Paste from clipboard", "Select multiple", "Copy layer", "Cut layer", "Convert to pixel layer")) onNodeWithText(disabled).assertIsNotEnabled()
+        for (enabled in listOf("Duplicate layer", "Merge down", "Hide all other layers", "Select multiple", "Copy layer", "Cut layer", "Group layer"))
+            onNodeWithText(enabled).assertIsEnabled()
+        for (disabled in listOf("Paste from clipboard", "Convert to pixel layer")) onNodeWithText(disabled).assertIsNotEnabled()
+    }
+
+    @Test fun layerActionsShowMaskEntriesForMaskState() = editor {
+        layers(layer(1, "Layer 1"), layer(2, "Layer 2"), LayerInfo(3, "Pixel", "Layer 3", true, false, false, 1f, "Normal", hasMask = true), active = 3)
+        onNodeWithContentDescription("More").performClick()
+        onNodeWithText("Create empty mask").assertDoesNotExist()
+        onNodeWithText("Apply mask").performClick()
+        assertEquals("""{"Layer":{"ApplyMask":{"id":3}}}""", engine.commands.last())
+        onNodeWithContentDescription("More").performClick()
+        onNodeWithText("Disable mask").performClick()
+        assertTrue("\"mask_enabled\":false" in engine.commands.last(), engine.commands.last())
+        onNodeWithContentDescription("More").performClick()
+        onNodeWithText("Delete mask").performClick()
+        assertEquals("""{"Layer":{"DeleteMask":{"id":3}}}""", engine.commands.last())
+    }
+
+    @Test fun createMaskEntries() = editor {
+        onNodeWithContentDescription("More").performClick()
+        onNodeWithText("Mask layer contents").performClick()
+        assertEquals("""{"Layer":{"CreateMask":{"id":3,"from_contents":true}}}""", engine.commands.last())
+    }
+
+    @Test fun clippingToggleSendsProps() = editor {
+        onNodeWithContentDescription("More").performClick()
+        onNodeWithText("Create clipping mask").performClick()
+        val cmd = engine.commands.last()
+        assertTrue("\"clipped\":true" in cmd && "\"mask_enabled\":true" in cmd, cmd)
+    }
+
+    @Test fun copyCutPasteSendCommands() = editor {
+        onNodeWithContentDescription("More").performClick()
+        onNodeWithText("Copy layer").performClick()
+        assertEquals("""{"Layer":{"Copy":{"id":3}}}""", engine.commands.last())
+        onNodeWithContentDescription("More").performClick()
+        onNodeWithText("Paste from clipboard").performClick()
+        assertEquals("""{"Layer":"Paste"}""", engine.commands.last())
+        onNodeWithContentDescription("More").performClick()
+        onNodeWithText("Cut layer").performClick()
+        assertEquals("""{"Layer":{"Cut":{"id":3}}}""", engine.commands.last())
+    }
+
+    @Test fun blendDropdownAllModesEnabled() = editor {
+        onNodeWithContentDescription("Layer properties").performClick()
+        onNodeWithText("Normal").performClick()
+        onNodeWithText("Color burn").performClick()
+        assertTrue("\"blend\":\"ColorBurn\"" in engine.commands.last(), engine.commands.last())
+    }
+
+    @Test fun backgroundTapOpensPaperColor() = editor {
+        onNodeWithContentDescription("Background").performClick()
+        waitForIdle()
+        assertEquals(Popover.Color, ui.popover)
+        assertTrue(ui.paperColor)
     }
 
     @Test fun duplicateMergeHideOthersSendCommands() = editor {

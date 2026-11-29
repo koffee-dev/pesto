@@ -15,6 +15,7 @@ import pesto.ui.kit.PanelShape
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import pesto.engine.EngineBlendModes
 import pesto.state.EditorState
 import pesto.ui.kit.Dropdown
 import pesto.ui.kit.FrescoText
@@ -23,7 +24,7 @@ import pesto.ui.kit.SliderRow
 import pesto.ui.theme.Fresco
 import kotlin.math.roundToInt
 
-/** Fresco's blend modes in menu order; only Normal is available until the blend-mode project. */
+/** Fresco's blend modes in menu order (display names; engine names in [EngineBlendModes]). */
 val FrescoBlendModes = listOf(
     "Normal", "Multiply", "Darken", "Color burn", "Linear burn", "Lighten", "Screen", "Color dodge",
     "Linear dodge (Add)", "Overlay", "Soft light", "Hard light", "Vivid light", "Linear light", "Pin light",
@@ -40,7 +41,7 @@ fun LayerPropertiesPanel(state: EditorState, modifier: Modifier = Modifier) {
             LayerNameField(layer.name) { state.renameLayer(layer.id, it) }
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 FrescoText("Blend mode", style = Fresco.type.label)
-                Dropdown(FrescoBlendModes, FrescoBlendModes.indexOf(layer.blend).coerceAtLeast(0), {}, enabled = { it == 0 })
+                Dropdown(FrescoBlendModes, EngineBlendModes.indexOf(layer.blend).coerceAtLeast(0), { state.setBlend(layer.id, EngineBlendModes[it]) })
             }
             var opacity by remember(layer.id, layer.opacity) { mutableFloatStateOf(layer.opacity * 100f) }
             SliderRow(

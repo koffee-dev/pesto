@@ -67,13 +67,15 @@ fun EditorScreen(
             TopBar(state, ui, documentName, onHome, onSettings)
             ToolColumn(state, ui, Modifier.padding(top = top))
             Row(Modifier.align(Alignment.TopEnd).padding(top = top).fillMaxHeight()) {
-                if (ui.thumbnailsVisible) {
+                // The expanded Layers panel replaces the floating thumbnails.
+                if (ui.thumbnailsVisible && side != SidePanel.Layers) {
                     // Top edge sits 30 dp below the top of the taskbar's middle group, as captured.
                     val groupTop = (height - top - TaskbarMiddleGroupHeight) / 2
-                    LayerThumbnails(state, Modifier.padding(top = groupTop + 30.dp, end = 18.dp))
+                    LayerThumbnails(state, ui, Modifier.padding(top = groupTop + 30.dp, end = 18.dp))
                 }
                 when (side) {
                     SidePanel.LayerProperties -> LayerPropertiesPanel(state)
+                    SidePanel.Layers -> pesto.ui.panels.LayersPanel(state)
                     else -> {}
                 }
                 Taskbar(state, ui)

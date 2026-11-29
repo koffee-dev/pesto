@@ -40,12 +40,24 @@ class UiState {
     /** Brush settings floats beside the strip and stays open while drawing. */
     var brushSettingsOpen by mutableStateOf(false)
 
+    /** The Color popover edits the paper colour (opened from the Background thumbnail). */
+    var paperColor by mutableStateOf(false)
+        private set
+
     /** Opens [p] pointing at [anchor], or closes it when it is already open. */
     fun toggle(p: Popover, anchor: Rect) {
         if (popover == p) close() else {
+            paperColor = false
             popoverAnchor = anchor
             popover = p
         }
+    }
+
+    /** The Color popover for the paper colour. */
+    fun openPaperColor(anchor: Rect) {
+        popoverAnchor = anchor
+        popover = Popover.Color
+        paperColor = true
     }
 
     fun close() {

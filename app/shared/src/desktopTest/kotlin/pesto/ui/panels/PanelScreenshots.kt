@@ -4,6 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.height
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.ImageComposeScene
 import androidx.compose.ui.Modifier
@@ -77,5 +78,21 @@ class PanelScreenshots {
         state.setColor(pesto.state.Hsva(210f, 0.8f, 0.85f, 1f))
         listOf(0f, 40f, 120f, 280f).forEach { state.addRecentColor(pesto.state.Hsva(it, 0.7f, 0.8f, 1f)) }
         shoot("color-panel", 360, 560, engine, state) { ColorPanel(state) }
+    }
+
+    @Test
+    fun layersPanel() = withEngine { engine, state ->
+        engine.command(Commands.addLayer())
+        engine.command(Commands.addLayer())
+        engine.command(Commands.addLayer())
+        engine.command(Commands.requestLayers())
+        engine.sync(); engine.pollEvents().forEach(state::onEvent)
+        val ids = state.layers.map { it.id }
+        engine.command(Commands.group(listOf(ids[1], ids[2])))
+        engine.command(Commands.createMask(ids[3], fromContents = false))
+        engine.sync(); engine.pollEvents().forEach(state::onEvent)
+        state.setClipped(ids[2], true)
+        engine.sync(); engine.pollEvents().forEach(state::onEvent)
+        shoot("layers-panel", 300, 560, engine, state) { LayersPanel(state, androidx.compose.ui.Modifier.height(500.dp)) }
     }
 }

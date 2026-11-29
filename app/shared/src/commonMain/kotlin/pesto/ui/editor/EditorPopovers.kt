@@ -34,7 +34,7 @@ fun EditorPopovers(state: EditorState, ui: UiState, onAddBrushes: () -> Unit) {
     PopoverBox(ui.popoverAnchor, side, onDismiss = ui::close) {
         when (p) {
             Popover.Brushes -> BrushesPanel(state, onSelected = ui::close, onAddBrushes = { ui.close(); onAddBrushes() })
-            Popover.Color -> ColorPanel(state)
+            Popover.Color -> ColorPanel(state, paper = ui.paperColor)
             Popover.SizeWell -> WellSlider("Brush size", state.current.size, 1f..1000f, 1f, { "${it.roundToInt()} px" }, state::setSize)
             Popover.FlowWell -> WellSlider("Flow", state.current.flow * 100f, 1f..100f, 1f, { "${it.roundToInt()}%" }) { state.setFlow(it / 100f) }
             Popover.SmoothingWell -> WellSlider("Smoothing", state.current.smoothing, 0f..100f, 1f, { "${it.roundToInt()}" }, state::setSmoothing)
@@ -65,21 +65,40 @@ private fun LayerActionsMenu(state: EditorState, ui: UiState) {
             if (active?.visible == false) "Show layer" else "Hide layer", active != null,
             act { active?.let { state.toggleVisible(it.id) } })
         item(FrescoIcons.HideOthers, "Hide all other layers", active != null && state.layers.size > 1, act { active?.let { state.hideOthers(it.id) } })
-        item(FrescoIcons.Trash, "Delete layer", state.layers.size > 1, act { active?.let { state.deleteLayer(it.id) } })
+        item(FrescoIcons.Trash, "Delete layer", state.layers.count { it.kind == "Pixel" } > 1 || active?.isGroup == false && state.layers.size > 1,
+            act { active?.let { state.deleteLayer(it.id) } })
         divider()
-        item(FrescoIcons.Paste, "Paste from clipboard", enabled = false) {}
-        item(FrescoIcons.SelectMultiple, "Select multiple", enabled = false) {}
-        item(FrescoIcons.Duplicate, "Duplicate layer", active != null, act { active?.let { state.duplicateLayer(it.id) } })
-        item(FrescoIcons.Copy, "Copy layer", enabled = false) {}
-        item(FrescoIcons.Cut, "Cut layer", enabled = false) {}
+        item(FrescoIcons.Paste, "Paste from clipboard", state.hasLayerClipboard, act(state::pasteLayer))
+        item(FrescoIcons.SelectMultiple, "Select multiple", state.layers.size > 1, act {
+            ui.sidePanel = SidePanel.Layers
+            state.startSelectMultiple()
+        })
+        item(FrescoIcons.Duplicate, "Duplicate layer", active?.isGroup == false, act { active?.let { state.duplicateLayer(it.id) } })
+        item(FrescoIcons.Copy, "Copy layer", active?.isGroup == false, act { active?.let { state.copyLayer(it.id) } })
+        item(FrescoIcons.Cut, "Cut layer", active?.isGroup == false, act { active?.let { state.cutLayer(it.id) } })
         divider()
+        if (active?.hasMask == true) {
+            item(FrescoIcons.Mask, if (active.maskEnabled) "Disable mask" else "Enable mask", onClick = act { state.setMaskEnabled(active.id, !active.maskEnabled) })
+            item(FrescoIcons.Mask, "Apply mask", onClick = act { state.applyMask(active.id) })
+            item(FrescoIcons.Trash, "Delete mask", onClick = act { state.deleteMask(active.id) })
+        } else {
+            item(FrescoIcons.Mask, "Create empty mask", active?.isGroup == false, act { active?.let { state.createMask(it.id, fromContents = false) } })
+            item(FrescoIcons.Mask, "Mask layer contents", active?.isGroup == false, act { active?.let { state.createMask(it.id, fromContents = true) } })
+        }
+        item(FrescoIcons.ChevronDown, if (active?.clipped == true) "Release clipping mask" else "Create clipping mask", active != null,
+            act { active?.let { state.setClipped(it.id, !it.clipped) } })
         item(FrescoIcons.Lock, if (active?.locked == true) "Unlock layer" else "Lock layer", active != null,
             act { active?.let { state.toggleLock(it.id) } })
-        item(FrescoIcons.Trash, "Clear layer", active != null, act { active?.let { state.clearLayer(it.id) } })
+        item(FrescoIcons.Trash, "Clear layer", active?.isGroup == false, act { active?.let { state.clearLayer(it.id) } })
         divider()
+        if (active?.isGroup == true) item(FrescoIcons.Layers, "Ungroup", onClick = act { state.ungroup(active.id) })
+        else item(FrescoIcons.Layers, "Group layer", active != null, act { active?.let { state.group(listOf(it.id)) } })
         item(FrescoIcons.ConvertPixel, "Convert to pixel layer", enabled = false) {}
-        // Engine order is bottom to top: the bottom layer has nothing to merge into.
-        item(FrescoIcons.MergeDown, "Merge down", active != null && state.layers.firstOrNull()?.id != active.id,
+        // Merge down needs a pixel layer directly below in the same group.
+        val idx = state.layers.indexOfFirst { it.id == active?.id }
+        val below = state.layers.getOrNull(idx - 1)
+        item(FrescoIcons.MergeDown, "Merge down",
+            active != null && !active.isGroup && below != null && !below.isGroup && below.parent == active.parent,
             act { active?.let { state.mergeDown(it.id) } })
     }
 }

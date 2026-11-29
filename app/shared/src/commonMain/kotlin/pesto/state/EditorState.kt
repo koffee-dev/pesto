@@ -121,6 +121,20 @@ class EditorState(
         private set
     var activeLayer by mutableStateOf(0L)
         private set
+    /** "Pixels" or "Mask": what strokes paint on the active layer. */
+    var editTarget by mutableStateOf("Pixels")
+        private set
+    /** Layers panel "Select multiple" mode and its selection. */
+    var selectMultiple by mutableStateOf(false)
+        private set
+    var selectedLayers by mutableStateOf<Set<Long>>(emptySet())
+        private set
+    /** A layer was copied or cut this session (Paste from clipboard is available). */
+    var hasLayerClipboard by mutableStateOf(false)
+        private set
+    /** Paper (background layer) colour. */
+    var paperColor by mutableStateOf(Hsva(0f, 0f, 1f, 1f))
+        private set
     var canUndo by mutableStateOf(false)
         private set
     var canRedo by mutableStateOf(false)
@@ -172,6 +186,11 @@ class EditorState(
             is EngineEvent.LayersChanged -> {
                 layers = e.layers
                 activeLayer = e.active
+                editTarget = e.editTarget
+                selectedLayers = selectedLayers.filter { id -> e.layers.any { it.id == id } }.toSet()
+            }
+            is EngineEvent.DocumentInfo -> if (e.background.size == 4) {
+                paperColor = hsvaOf(e.background[0], e.background[1], e.background[2], e.background[3])
             }
             is EngineEvent.UndoState -> {
                 canUndo = e.canUndo
@@ -406,6 +425,49 @@ class EditorState(
         val clean = name.trim()
         if (clean.isNotEmpty()) layer(id)?.let { engine.command(Commands.setLayerProps(id, it.props().copy(name = clean))) }
     }
+
+    fun setEditTarget(mask: Boolean) = engine.command(Commands.setEditTarget(if (mask) "Mask" else "Pixels"))
+    fun createMask(id: Long, fromContents: Boolean) = engine.command(Commands.createMask(id, fromContents))
+    fun deleteMask(id: Long) = engine.command(Commands.deleteMask(id))
+    fun applyMask(id: Long) = engine.command(Commands.applyMask(id))
+    fun setMaskEnabled(id: Long, on: Boolean) = layer(id)?.let { engine.command(Commands.setLayerProps(id, it.props().copy(maskEnabled = on))) }
+    fun setClipped(id: Long, on: Boolean) = layer(id)?.let { engine.command(Commands.setLayerProps(id, it.props().copy(clipped = on))) }
+    fun setCollapsed(id: Long, on: Boolean) = layer(id)?.let { engine.command(Commands.setLayerProps(id, it.props().copy(collapsed = on))) }
+    fun setBlend(id: Long, blend: String) = layer(id)?.let { engine.command(Commands.setLayerProps(id, it.props().copy(blend = blend))) }
+    fun group(ids: Collection<Long>) = engine.command(Commands.group(ids))
+    fun ungroup(id: Long) = engine.command(Commands.ungroup(id))
+    fun moveInto(id: Long, group: Long?, index: Int) = engine.command(Commands.moveInto(id, group, index))
+    fun copyLayer(id: Long) { engine.command(Commands.copyLayer(id)); hasLayerClipboard = true }
+    fun cutLayer(id: Long) { engine.command(Commands.cutLayer(id)); hasLayerClipboard = true }
+    fun pasteLayer() = engine.command(Commands.pasteLayer())
+
+    fun applyPaperColor(c: Hsva) {
+        paperColor = c
+        val (r, g, b) = c.rgb()
+        engine.command(Commands.setBackground(r, g, b, 1f))
+    }
+
+    fun startSelectMultiple() {
+        selectMultiple = true
+        selectedLayers = emptySet()
+    }
+
+    fun endSelectMultiple() {
+        selectMultiple = false
+        selectedLayers = emptySet()
+    }
+
+    fun toggleLayerSelection(id: Long) {
+        selectedLayers = if (id in selectedLayers) selectedLayers - id else selectedLayers + id
+    }
+
+    /** Selection in engine order (bottom to top). */
+    private fun selectionInOrder(): List<Long> = layers.map { it.id }.filter { it in selectedLayers }
+
+    fun groupSelection() { if (selectedLayers.isNotEmpty()) group(selectionInOrder()); endSelectMultiple() }
+    fun mergeSelection() { if (selectedLayers.size >= 2) engine.command(Commands.mergeMany(selectionInOrder())); endSelectMultiple() }
+    fun hideSelection() { if (selectedLayers.isNotEmpty()) engine.command(Commands.setVisibleMany(selectionInOrder(), false)); endSelectMultiple() }
+    fun deleteSelection() { if (selectedLayers.isNotEmpty()) engine.command(Commands.deleteMany(selectionInOrder())); endSelectMultiple() }
 
     /** Haptic tick for UI snaps (layer reorder drops). */
     fun hapticTick() = haptics()

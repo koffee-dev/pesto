@@ -36,7 +36,7 @@ fun Taskbar(state: EditorState, ui: UiState, modifier: Modifier = Modifier) {
         Box(Modifier.width(1.dp).fillMaxHeight().background(Color(0xFF2B2B2B)))
         Box(Modifier.weight(1f).fillMaxHeight().background(Fresco.colors.chrome)) {
             Column(Modifier.align(Alignment.TopCenter).padding(top = 12.dp), verticalArrangement = Arrangement.spacedBy(Gap)) {
-                IconButton(FrescoIcons.Layers, "Layers", { ui.thumbnailsVisible = !ui.thumbnailsVisible }, selected = ui.thumbnailsVisible)
+                IconButton(FrescoIcons.Layers, "Layers", { ui.toggleSide(SidePanel.Layers) }, selected = ui.sidePanel == SidePanel.Layers)
                 IconButton(FrescoIcons.LayerProperties, "Layer properties", { ui.toggleSide(SidePanel.LayerProperties) },
                     selected = ui.sidePanel == SidePanel.LayerProperties)
                 IconButton(FrescoIcons.Precision, "Precision", { ui.notBuilt("Precision") })

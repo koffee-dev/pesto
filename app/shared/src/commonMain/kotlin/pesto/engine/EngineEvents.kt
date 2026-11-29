@@ -22,7 +22,15 @@ data class LayerInfo(
     val alphaLock: Boolean,
     val opacity: Float,
     val blend: String,
-)
+    /** Group this layer is in (null = top level). */
+    val parent: Long? = null,
+    val hasMask: Boolean = false,
+    val clipped: Boolean = false,
+    val maskEnabled: Boolean = true,
+    val collapsed: Boolean = false,
+) {
+    val isGroup: Boolean get() = kind == "Group"
+}
 
 /** A brush from the engine's library, with its default slider values. */
 data class BrushInfo(
@@ -40,7 +48,10 @@ sealed interface EngineEvent {
     /** Full preset JSON for the brush lab (fields as in the engine's BrushPreset). */
     data class BrushPreset(val json: JsonObject) : EngineEvent
     data class DocumentOpened(val width: Int, val height: Int, val dpi: Float, val path: String) : EngineEvent
-    data class LayersChanged(val layers: List<LayerInfo>, val active: Long) : EngineEvent
+    /** [editTarget]: "Pixels" or "Mask" (what strokes paint on the active layer). */
+    data class LayersChanged(val layers: List<LayerInfo>, val active: Long, val editTarget: String = "Pixels") : EngineEvent
+    /** Paper colour (straight sRGB RGBA). */
+    data class DocumentInfo(val background: List<Float>) : EngineEvent
     class Thumbnail(val layer: Long, val png: ByteArray) : EngineEvent
     class BrushPreview(val id: String, val png: ByteArray) : EngineEvent
     class PadImage(val png: ByteArray) : EngineEvent
@@ -77,6 +88,11 @@ object EngineEvents {
             alphaLock = props.getValue("alpha_lock").jsonPrimitive.boolean,
             opacity = props.getValue("opacity").jsonPrimitive.float,
             blend = props.getValue("blend").jsonPrimitive.content,
+            parent = o["parent"]?.takeIf { it !is kotlinx.serialization.json.JsonNull }?.jsonPrimitive?.long,
+            hasMask = o["has_mask"]?.jsonPrimitive?.boolean ?: false,
+            clipped = props["clipped"]?.jsonPrimitive?.boolean ?: false,
+            maskEnabled = props["mask_enabled"]?.jsonPrimitive?.boolean ?: true,
+            collapsed = props["collapsed"]?.jsonPrimitive?.boolean ?: false,
         )
     }
 
@@ -92,7 +108,9 @@ object EngineEvents {
             "LayersChanged" -> EngineEvent.LayersChanged(
                 body.jsonObject.getValue("layers").jsonArray.map(::layerInfo),
                 body.jsonObject.getValue("active").jsonPrimitive.long,
+                body.jsonObject["edit_target"]?.jsonPrimitive?.content ?: "Pixels",
             )
+            "DocumentInfo" -> EngineEvent.DocumentInfo(body.jsonObject.getValue("background").jsonArray.map { it.jsonPrimitive.float })
             "PadImage" -> EngineEvent.PadImage(
                 body.jsonObject.getValue("png").jsonArray.map { it.jsonPrimitive.int.toByte() }.toByteArray(),
             )

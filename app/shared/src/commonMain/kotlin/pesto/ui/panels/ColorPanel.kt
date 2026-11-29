@@ -31,19 +31,19 @@ private enum class Model(val label: String) { HSB("HSB"), RGB("RGB"), Hex("Hex")
  * At least one section stays open.
  */
 @Composable
-fun ColorPanel(state: EditorState, modifier: Modifier = Modifier) {
-    val c = state.color
-    val previous = remember { state.color }
+fun ColorPanel(state: EditorState, modifier: Modifier = Modifier, paper: Boolean = false) {
+    val c = if (paper) state.paperColor else state.color
+    val previous = remember(paper) { c }
     var open by remember { mutableStateOf(setOf("wheel")) }
     var model by remember { mutableStateOf(Model.HSB) }
     fun toggle(key: String) {
         val next = if (key in open) open - key else open + key
         if (next.isNotEmpty()) open = next
     }
-    fun set(h: Hsva) = state.setColor(h)
+    fun set(h: Hsva) = if (paper) state.applyPaperColor(h.copy(a = 1f)) else state.setColor(h)
 
     Column(modifier.width(300.dp).padding(vertical = 8.dp)) {
-        FrescoText("Color", Modifier.padding(start = 16.dp, top = 4.dp, bottom = 4.dp), style = Fresco.type.title)
+        FrescoText(if (paper) "Paper color" else "Color", Modifier.padding(start = 16.dp, top = 4.dp, bottom = 4.dp), style = Fresco.type.title)
         Accordion("Color Wheel", "wheel" in open, { toggle("wheel") }) {
             Box(Modifier.fillMaxWidth()) {
                 ColorWheel(c, ::set, Modifier.fillMaxWidth().padding(horizontal = 8.dp))
