@@ -34,8 +34,11 @@ $hash = (Get-FileHash $out -Algorithm SHA256).Hash.ToLower()
 if ($Publish) {
     if (-not $NotesFile) { throw "-Publish needs -NotesFile" }
     $branch = (git -C $root rev-parse --abbrev-ref HEAD).Trim()
-    git -C $root push origin $branch
-    if ($LASTEXITCODE -ne 0) { throw "git push failed" }
+    $ErrorActionPreference = 'Continue'  # git reports progress on stderr
+    git -C $root push origin $branch 2>&1 | ForEach-Object { "$_" }
+    $pushed = $LASTEXITCODE
+    $ErrorActionPreference = 'Stop'
+    if ($pushed -ne 0) { throw "git push failed" }
     gh release create $Name $out --repo koffee-dev/pesto --target $branch --prerelease --title $Name --notes-file $NotesFile
     if ($LASTEXITCODE -ne 0) { throw "gh release create failed" }
 }
