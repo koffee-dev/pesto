@@ -13,3 +13,5 @@ engine/pesto-engine/tests/golden/*.actual.png
 docs/research/screens/raw/
 docs/research/screens/web/
 dist/
+docs/research/screens/*.png
+docs/research/screens/sheets/
