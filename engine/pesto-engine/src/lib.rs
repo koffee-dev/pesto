@@ -1,6 +1,7 @@
 //! Pesto drawing engine.
 
 pub mod brush;
+pub mod doc;
 pub mod geom;
 pub mod gpu;
 pub mod input;
