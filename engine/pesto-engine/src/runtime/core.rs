@@ -99,7 +99,7 @@ fn atlas_for(gpu: &GpuContext, lib: &Library) -> TipAtlas {
 
 impl Core {
     pub fn new(gpu: Arc<GpuContext>, config: EngineConfig) -> Self {
-        let library = Library::builtin();
+        let library = config.brushes_dir.as_deref().map(Library::load_dir).unwrap_or_else(Library::builtin);
         let renderer = StrokeRenderer::new(&gpu, atlas_for(&gpu, &library));
         let predictor = StrokeRenderer::new(&gpu, atlas_for(&gpu, &library));
         let medium = PressureCurve::preset(PressurePreset::Medium);

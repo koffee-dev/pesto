@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["pesto-engine", "pesto-ffi", "pesto-replay"]
+members = ["pesto-engine", "pesto-ffi", "pesto-replay", "tools/make-brushes"]
 
 [workspace.package]
 version = "0.1.0"

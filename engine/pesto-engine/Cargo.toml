@@ -20,4 +20,5 @@ crc32fast = "1.5.6"
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg"] }
 
 [dev-dependencies]
+image = { version = "0.25.10", default-features = false, features = ["png"] }
 tempfile = "3.27.0"

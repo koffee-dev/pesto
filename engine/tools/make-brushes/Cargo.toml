@@ -1,0 +1,13 @@
+[package]
+name = "make-brushes"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+pesto-engine = { path = "../../pesto-engine" }
+serde_json = "1"
+zip = "9.9.0"
+png = "0.18"
+rand_pcg = "0.9"
+rand_core = "0.9"
