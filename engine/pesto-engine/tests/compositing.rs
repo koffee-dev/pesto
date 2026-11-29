@@ -105,8 +105,8 @@ fn live_stroke_under_multiply_layer_blends_and_touches_only_stroke_tiles() {
     let dab = DabParams { pos: Vec2::new(100.0, 100.0), diameter: 30.0, angle: 0.0, roundness: 1.0, flow: 1.0, opacity_scale: 1.0, color: [0.5, 0.5, 1.0, 1.0], texture_depth: 0.0 };
     stroke.add_dabs(gpu(), &[dab], TipRef::Round { hardness: 1.0 }, None);
     let views = doc.layer_views();
-    comp.render(gpu(), &views, &[&stroke]);
-    comp.render(gpu(), &views, &[&stroke]);
+    comp.render(gpu(), &views, &[&stroke], false);
+    comp.render(gpu(), &views, &[&stroke], false);
     assert!(comp.tiles_rendered_last() <= 2, "recomposited {} tiles", comp.tiles_rendered_last());
     let px = read_texture_rgba8(gpu(), comp.texture(), IRect { min: IVec2::splat(100), max: IVec2::splat(101) });
     // Multiply of (0.5, 0.5, 1.0) by red = (0.5, 0, 0).

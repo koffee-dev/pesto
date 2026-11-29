@@ -7,7 +7,7 @@ use crate::brush::{BrushPreset, DabBlend, DabParams, DynamicsEval, StrokeParams,
 use crate::doc::file::{self, FileError};
 use crate::doc::journal::{ActionKind, Journal, JournalWriter, RawEntry};
 use crate::doc::undo::{capture_tiles, UndoRecord, UndoStack};
-use crate::doc::{BlendMode, Document, LayerId};
+use crate::doc::{BlendMode, Document, EditTarget, LayerId};
 use crate::gpu::blend::blend_reference;
 use crate::geom::{IRect, ViewTransform};
 use crate::gpu::composite::{Compositor, LayerView};
@@ -435,7 +435,14 @@ impl Core {
         let read = |l: &crate::doc::Layer| -> [f32; 4] {
             let Some(grid) = l.pixels.as_ref() else { return [0.0; 4] };
             let px = grid.read_rgba8(&self.gpu, IRect { min: p, max: p + IVec2::ONE });
-            [px[0] as f32 / 255.0, px[1] as f32 / 255.0, px[2] as f32 / 255.0, px[3] as f32 / 255.0]
+            let c = [px[0] as f32 / 255.0, px[1] as f32 / 255.0, px[2] as f32 / 255.0, px[3] as f32 / 255.0];
+            match l.mask.as_ref().filter(|_| l.props.mask_enabled) {
+                Some(m) => {
+                    let hidden = m.read_rgba8(&self.gpu, IRect { min: p, max: p + IVec2::ONE })[3] as f32 / 255.0;
+                    c.map(|v| v * (1.0 - hidden))
+                }
+                None => c,
+            }
         };
         // Premultiplied, sRGB-encoded, blended in gamma space like the compositor.
         let premul = if all_layers {
@@ -670,8 +677,8 @@ impl Core {
 
     fn emit_layers(&mut self) {
         let Some(d) = &self.doc else { return };
-        let layers = d.doc.layers.iter().map(|l| LayerInfo { id: l.id, kind: l.kind, props: l.props.clone() }).collect();
-        self.events.push(Event::LayersChanged { layers, active: d.doc.active });
+        let layers = d.doc.layers.iter().map(|l| LayerInfo { id: l.id, kind: l.kind, props: l.props.clone(), has_mask: l.mask.is_some() }).collect();
+        self.events.push(Event::LayersChanged { layers, active: d.doc.active, edit_target: d.doc.edit_target });
     }
 
     fn emit_undo_state(&mut self) {
@@ -721,8 +728,9 @@ impl Core {
                 Err(e) => return self.error(e),
             },
             LayerCommand::SetActive { id } => {
-                if d.doc.index_of(id).is_some() {
+                if d.doc.index_of(id).is_some() && d.doc.active != id {
                     d.doc.active = id;
+                    d.doc.edit_target = EditTarget::Pixels;
                 }
                 d.compositor.set_active(d.doc.active_index());
                 return self.emit_layers();
@@ -809,6 +817,77 @@ impl Core {
                 d.undo.push(UndoRecord::Group(records));
                 ActionKind::LayerProps
             }
+            LayerCommand::SetEditTarget(t) => {
+                let has_mask = d.doc.layer(d.doc.active).is_some_and(|l| l.mask.is_some());
+                d.doc.edit_target = if has_mask { t } else { EditTarget::Pixels };
+                return self.emit_layers();
+            }
+            LayerCommand::CreateMask { id, from_contents } => {
+                let Some(layer) = d.doc.layer(id) else { return };
+                if layer.mask.is_some() || layer.pixels.is_none() {
+                    return;
+                }
+                let mut mask = TileGrid::new(LAYER_FORMAT, d.doc.size);
+                if from_contents {
+                    // Hidden = 1 - layer alpha, over the whole canvas.
+                    let px = layer.pixels.as_ref().expect("checked");
+                    let all: Vec<TileKey> = px.tiles_for_rect(px.canvas_rect()).collect();
+                    let data = px.read_tiles(&self.gpu, &all);
+                    for (k, bytes) in all.iter().zip(data) {
+                        let mut out = vec![255u8; crate::doc::undo::TILE_BYTES];
+                        if let Some(b) = bytes {
+                            for (o, p) in out.chunks_exact_mut(4).zip(b.chunks_exact(4)) {
+                                o.fill(255 - p[3]);
+                            }
+                        }
+                        if out.iter().any(|&v| v != 0) {
+                            mask.write_tile(&self.gpu, *k, &out);
+                        }
+                    }
+                }
+                tiles = mask.keys().map(|k| (id.mask(), *k)).collect();
+                d.doc.layer_mut(id).expect("checked").mask = Some(mask);
+                d.undo.push(UndoRecord::Mask { id, mask: None });
+                ActionKind::LayerProps
+            }
+            LayerCommand::DeleteMask { id } => {
+                let Some(old) = d.doc.layer_mut(id).and_then(|l| l.mask.take()) else { return };
+                if d.doc.active == id {
+                    d.doc.edit_target = EditTarget::Pixels;
+                }
+                d.undo.push(UndoRecord::Mask { id, mask: Some(old) });
+                ActionKind::LayerProps
+            }
+            LayerCommand::ApplyMask { id } => {
+                let Some(layer) = d.doc.layer(id) else { return };
+                let (Some(mask), Some(px)) = (layer.mask.as_ref(), layer.pixels.as_ref()) else { return };
+                let keys: Vec<TileKey> = px.keys().copied().collect();
+                let pixels = px.read_tiles(&self.gpu, &keys);
+                let hidden = mask.read_tiles(&self.gpu, &keys);
+                let before = capture_tiles(&self.gpu, px, keys.iter().copied());
+                let enabled = layer.props.mask_enabled;
+                let l = d.doc.layer_mut(id).expect("checked");
+                let mask = l.mask.take();
+                if enabled {
+                    let grid = l.pixels.as_mut().expect("checked");
+                    for ((k, p), h) in keys.iter().zip(pixels).zip(hidden) {
+                        let (Some(mut p), Some(h)) = (p, h) else { continue };
+                        for (c, m) in p.chunks_exact_mut(4).zip(h.chunks_exact(4)) {
+                            let keep = 255 - m[3] as u32;
+                            for v in c.iter_mut() {
+                                *v = ((*v as u32 * keep + 127) / 255) as u8;
+                            }
+                        }
+                        grid.write_tile(&self.gpu, *k, &p);
+                    }
+                }
+                if d.doc.active == id {
+                    d.doc.edit_target = EditTarget::Pixels;
+                }
+                d.undo.push(UndoRecord::Group(vec![UndoRecord::Pixels { layer: id, tiles: before }, UndoRecord::Mask { id, mask }]));
+                tiles = keys.into_iter().map(|k| (id, k)).collect();
+                ActionKind::LayerProps
+            }
             LayerCommand::Clear { id } => {
                 let Some(grid) = d.doc.layer_mut(id).and_then(|l| l.pixels.as_mut()) else { return };
                 let keys: Vec<TileKey> = grid.keys().copied().collect();
@@ -892,11 +971,15 @@ impl Core {
             self.events.push(Event::StrokeRejected { reason });
             return false;
         }
-        let alpha_lock = d.doc.layer(layer).is_some_and(|l| l.props.alpha_lock);
+        let on_mask = d.doc.edit_target == EditTarget::Mask && d.doc.layer(layer).is_some_and(|l| l.mask.is_some());
+        let alpha_lock = !on_mask && d.doc.layer(layer).is_some_and(|l| l.props.alpha_lock);
         let preset = self.library.get(&self.brush.preset_id);
         let erase = self.eraser || tool == ToolKind::StylusEraser;
-        let mode = if erase { DabBlend::Erase } else { preset.dab_blend };
-        let params = StrokeParams { size_px: self.brush.size_px, flow: self.brush.flow, opacity: self.brush.opacity, color: self.color };
+        // On a mask, painting adds hidden coverage (white, Normal) and erasing removes it.
+        let mode = if erase { DabBlend::Erase } else if on_mask { DabBlend::Normal } else { preset.dab_blend };
+        let color = if on_mask { [1.0, 1.0, 1.0, 1.0] } else { self.color };
+        let params = StrokeParams { size_px: self.brush.size_px, flow: self.brush.flow, opacity: self.brush.opacity, color };
+        let layer = if on_mask { layer.mask() } else { layer };
         let seed = self.next_seed;
         self.next_seed += 1;
         let spacing_eval = Arc::new(DynamicsEval::new(&preset, &params, seed));
@@ -949,7 +1032,7 @@ impl Core {
         self.renderer.add_dabs(&self.gpu, &dabs, s.tip, s.texture);
         self.predictor.cancel();
         let Some(d) = &mut self.doc else { return self.renderer.cancel() };
-        let Some(grid) = d.doc.layer_mut(s.layer).and_then(|l| l.pixels.as_mut()) else { return self.renderer.cancel() };
+        let Some(grid) = d.doc.grid_mut(s.layer) else { return self.renderer.cancel() };
         let touched: Vec<TileKey> = self.renderer.touched_tiles().into_iter().collect();
         log::debug!("stroke committed on {:?}: {} tiles", s.layer, touched.len());
         if touched.is_empty() {
@@ -988,7 +1071,8 @@ impl Core {
             live.push(&self.renderer);
             live.push(&self.predictor);
         }
-        d.compositor.render(&self.gpu, &views, &live);
+        let on_mask = self.stroke.as_ref().is_some_and(|s| s.layer.is_mask());
+        d.compositor.render(&self.gpu, &views, &live, on_mask);
         let bg = d.doc.background;
         let background = Background::Color([bg[0] * bg[3], bg[1] * bg[3], bg[2] * bg[3], bg[3]]);
 

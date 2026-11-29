@@ -42,7 +42,7 @@ fn three_layers_composite_normal_over() {
     ];
     let mut c = Compositor::new(g, UVec2::splat(W));
     c.set_active(1);
-    c.render(g, &layers, &[]);
+    c.render(g, &layers, &[], false);
     assert!(near(pixel(&c, 100, 100), [127, 128, 0, 255]), "{:?}", pixel(&c, 100, 100));
     assert!(near(pixel(&c, 5, 5), [64, 64, 128, 255]), "{:?}", pixel(&c, 5, 5));
 }
@@ -56,7 +56,7 @@ fn hidden_layer_ignored() {
     let layers = [LayerView { tiles: &red, visible: true, opacity: 1.0, blend: BlendMode::Normal, mask: None }, LayerView { tiles: &blue, visible: false, opacity: 1.0, blend: BlendMode::Normal, mask: None }];
     let mut c = Compositor::new(g, UVec2::splat(W));
     c.set_active(0);
-    c.render(g, &layers, &[]);
+    c.render(g, &layers, &[], false);
     assert_eq!(pixel(&c, 300, 300), [255, 0, 0, 255]);
 }
 
@@ -79,7 +79,7 @@ fn live_stroke_matches_merged_result() {
     live.set_active(1);
     {
         let layers = [LayerView { tiles: &base, visible: true, opacity: 1.0, blend: BlendMode::Normal, mask: None }, LayerView { tiles: &active, visible: true, opacity: 0.9, blend: BlendMode::Normal, mask: None }];
-        live.render(g, &layers, &[&sr]);
+        live.render(g, &layers, &[&sr], false);
     }
     let live_px = read_texture_rgba8(g, live.texture(), full);
 
@@ -87,7 +87,7 @@ fn live_stroke_matches_merged_result() {
     let mut merged = Compositor::new(g, UVec2::splat(W));
     merged.set_active(1);
     let layers = [LayerView { tiles: &base, visible: true, opacity: 1.0, blend: BlendMode::Normal, mask: None }, LayerView { tiles: &active, visible: true, opacity: 0.9, blend: BlendMode::Normal, mask: None }];
-    merged.render(g, &layers, &[]);
+    merged.render(g, &layers, &[], false);
     let merged_px = read_texture_rgba8(g, merged.texture(), full);
     let worst = live_px.iter().zip(&merged_px).map(|(a, b)| a.abs_diff(*b)).max().unwrap();
     assert!(worst <= 1, "live vs merged differ by {worst}");
@@ -101,12 +101,12 @@ fn only_dirty_tiles_recomputed() {
     let layers = [LayerView { tiles: &red, visible: true, opacity: 1.0, blend: BlendMode::Normal, mask: None }];
     let mut c = Compositor::new(g, UVec2::splat(W));
     c.set_active(0);
-    c.render(g, &layers, &[]);
+    c.render(g, &layers, &[], false);
     assert_eq!(c.tiles_rendered_last(), 4);
     c.invalidate([pesto_engine::gpu::TileKey { x: 1, y: 0 }]);
-    c.render(g, &layers, &[]);
+    c.render(g, &layers, &[], false);
     assert_eq!(c.tiles_rendered_last(), 1);
-    c.render(g, &layers, &[]);
+    c.render(g, &layers, &[], false);
     assert_eq!(c.tiles_rendered_last(), 0);
 }
 
@@ -118,7 +118,7 @@ fn view_draw_rotated_matches_golden() {
     let layers = [LayerView { tiles: &red, visible: true, opacity: 1.0, blend: BlendMode::Normal, mask: None }, LayerView { tiles: &blue, visible: true, opacity: 1.0, blend: BlendMode::Normal, mask: None }];
     let mut c = Compositor::new(g, UVec2::splat(W));
     c.set_active(1);
-    c.render(g, &layers, &[]);
+    c.render(g, &layers, &[], false);
     let viewport = UVec2::new(400, 300);
     let mut view = ViewTransform::fit(Vec2::splat(W as f32), viewport.as_vec2());
     view.zoom_about(viewport.as_vec2() * 0.5, 0.8);

@@ -249,7 +249,8 @@ impl Compositor {
     }
 
     /// Recomputes dirty tiles (and the live stroke's tiles) and their mips.
-    pub fn render(&mut self, gpu: &GpuContext, layers: &[LayerView], live: &[&StrokeRenderer]) {
+    /// `live_on_mask`: the live stroke paints the active layer's mask, not its pixels.
+    pub fn render(&mut self, gpu: &GpuContext, layers: &[LayerView], live: &[&StrokeRenderer], live_on_mask: bool) {
         let all = TileGrid::new(LAYER_FORMAT, self.canvas);
         let full = all.canvas_rect();
         let active = self.active.min(layers.len().saturating_sub(1));
@@ -293,8 +294,11 @@ impl Compositor {
         let mut union: Option<IRect> = None;
         for &key in &keys {
             let active_layer = layers.get(active);
-            // Active layer merged with each live stroke (committed, then predicted) on this tile.
-            let active_tile = active_layer.and_then(|l| l.tiles.get(key));
+            // The live stroke (committed, then predicted) merged into the active layer's pixels, or
+            // into its mask while the mask is being painted.
+            let pixel_tile = active_layer.and_then(|l| l.tiles.get(key));
+            let mask_tile = active_layer.and_then(|l| l.mask).and_then(|m| m.get(key));
+            let active_tile = if live_on_mask { mask_tile } else { pixel_tile };
             let mut active_src = active_tile.map(|t| &t.view);
             let mut have_scratch_out = false;
             for s in live {
@@ -315,9 +319,14 @@ impl Compositor {
             }
 
             let mut steps = Vec::new();
-            if let (Some(l), Some(src)) = (active_layer, active_src) {
-                if l.shows() {
-                    steps.push((src, l.blend, l.opacity, l.mask.and_then(|m| m.get(key)).map(|m| &m.view)));
+            if let Some(l) = active_layer.filter(|l| l.shows()) {
+                if live_on_mask {
+                    // A disabled mask (mask = None) shows nothing of the mask being painted.
+                    if let Some(px) = pixel_tile {
+                        steps.push((&px.view, l.blend, l.opacity, l.mask.and(active_src)));
+                    }
+                } else if let Some(src) = active_src {
+                    steps.push((src, l.blend, l.opacity, mask_tile.map(|m| &m.view)));
                 }
             }
             if above_cached {

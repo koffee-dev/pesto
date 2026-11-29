@@ -1,7 +1,7 @@
 //! Messages between the UI and the engine. Low-frequency commands also travel as JSON from Kotlin.
 
 use crate::brush::{BrushPreset, StrokeDefaults};
-use crate::doc::{LayerId, LayerKind, LayerProps, PaintBlock};
+use crate::doc::{LayerId, LayerKind, LayerProps, PaintBlock, EditTarget};
 use crate::geom::ViewTransform;
 use crate::input::{InputSample, StrokePhase, ToolKind};
 use glam::UVec2;
@@ -23,6 +23,13 @@ pub enum LayerCommand {
     MergeDown { id: LayerId },
     /// Hides every other layer, or shows them all again if they are all hidden.
     HideOthers { id: LayerId },
+    /// Adds a mask: empty (hides nothing) or from the layer's contents (hides where it is empty).
+    CreateMask { id: LayerId, from_contents: bool },
+    DeleteMask { id: LayerId },
+    /// Bakes the mask into the pixels and removes it.
+    ApplyMask { id: LayerId },
+    /// Strokes paint the active layer's pixels or its mask.
+    SetEditTarget(EditTarget),
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -100,12 +107,13 @@ pub struct LayerInfo {
     pub id: LayerId,
     pub kind: LayerKind,
     pub props: LayerProps,
+    pub has_mask: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Event {
     DocumentOpened { size: UVec2, dpi: f32, path: PathBuf },
-    LayersChanged { layers: Vec<LayerInfo>, active: LayerId },
+    LayersChanged { layers: Vec<LayerInfo>, active: LayerId, edit_target: EditTarget },
     Thumbnail { layer: LayerId, png: Vec<u8> },
     /// Straight (non-premultiplied) sRGB-encoded RGBA, 0..1.
     ColorPicked([f32; 4]),

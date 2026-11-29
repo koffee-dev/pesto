@@ -49,6 +49,9 @@ struct Header {
 struct LayerTiles {
     id: LayerId,
     tiles: Vec<[i32; 2]>,
+    /// Mask tiles (`layers/<id>/mask/<x>_<y>.png`); absent when the layer has no mask.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    mask: Option<Vec<[i32; 2]>>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -119,7 +122,19 @@ pub fn save_to_temp(doc: &Document, gpu: &GpuContext, path: &Path) -> Result<Pat
             zip.start_file(format!("layers/{}/{}_{}.png", layer.id.0, k.x, k.y), stored)?;
             zip.write_all(&encode_tile_png(bytes))?;
         }
-        tiles.push(LayerTiles { id: layer.id, tiles: keys.iter().map(|k| [k.x, k.y]).collect() });
+        let mask = match &layer.mask {
+            Some(m) => {
+                let mut mk: Vec<TileKey> = m.keys().copied().collect();
+                mk.sort();
+                for (k, bytes) in mk.iter().zip(m.read_tiles(gpu, &mk)) {
+                    zip.start_file(format!("layers/{}/mask/{}_{}.png", layer.id.0, k.x, k.y), stored)?;
+                    zip.write_all(&encode_tile_png(&bytes.expect("listed tile exists")))?;
+                }
+                Some(mk.iter().map(|k| [k.x, k.y]).collect())
+            }
+            None => None,
+        };
+        tiles.push(LayerTiles { id: layer.id, tiles: keys.iter().map(|k| [k.x, k.y]).collect(), mask });
     }
     let json = DocumentJson { format: FORMAT.into(), version: VERSION, premultiplied: true, structure: doc.structure(), tiles };
     zip.start_file("document.json", deflated)?;
@@ -171,7 +186,20 @@ pub fn load(gpu: &GpuContext, path: &Path) -> Result<Document, FileError> {
         } else {
             None
         };
-        layers.push(Layer { id: meta.id, kind: meta.kind, props: meta.props.clone(), pixels });
+        let lt = json.tiles.iter().find(|t| t.id == meta.id);
+        let mask = match lt.and_then(|t| t.mask.as_ref()) {
+            Some(keys) => {
+                let mut grid = TileGrid::new(LAYER_FORMAT, s.size);
+                for &[x, y] in keys {
+                    let mut data = Vec::new();
+                    zip.by_name(&format!("layers/{}/mask/{}_{}.png", meta.id.0, x, y))?.read_to_end(&mut data)?;
+                    grid.write_tile(gpu, TileKey { x, y }, &decode_tile_png(&data)?);
+                }
+                Some(grid)
+            }
+            None => meta.has_mask.then(|| TileGrid::new(LAYER_FORMAT, s.size)),
+        };
+        layers.push(Layer { id: meta.id, kind: meta.kind, props: meta.props.clone(), pixels, mask });
     }
     Ok(Document::from_parts(s.size, s.dpi, s.background, layers, s.active, s.next_name))
 }
@@ -181,7 +209,7 @@ pub fn flatten(doc: &Document, gpu: &GpuContext) -> Vec<u8> {
     let mut comp = Compositor::new(gpu, doc.size);
     let views = doc.layer_views();
     comp.set_active(0);
-    comp.render(gpu, &views, &[]);
+    comp.render(gpu, &views, &[], false);
     let mut px = read_texture_rgba8(gpu, comp.texture(), IRect { min: IVec2::ZERO, max: doc.size.as_ivec2() });
     let bg = doc.background;
     for p in px.chunks_exact_mut(4) {

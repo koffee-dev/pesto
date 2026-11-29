@@ -78,7 +78,7 @@ fn hidden_layer_stroke_emits_rejected() {
     let e = start(dir.path());
     let evs = events(&e);
     let (layers, _) = evs.iter().rev().find_map(|ev| match ev {
-        Event::LayersChanged { layers, active } => Some((layers.clone(), *active)),
+        Event::LayersChanged { layers, active, .. } => Some((layers.clone(), *active)),
         _ => None,
     }).unwrap();
     let mut props = layers[0].props.clone();
@@ -225,7 +225,7 @@ fn pick_color_outside_canvas_returns_paper() {
 
 fn layers(e: &Engine) -> (Vec<pesto_engine::runtime::LayerInfo>, pesto_engine::doc::LayerId) {
     events(e).into_iter().rev().find_map(|ev| match ev {
-        Event::LayersChanged { layers, active } => Some((layers, active)),
+        Event::LayersChanged { layers, active, .. } => Some((layers, active)),
         _ => None,
     }).expect("no LayersChanged")
 }

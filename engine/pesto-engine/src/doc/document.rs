@@ -15,6 +15,37 @@ pub const MAX_CANVAS_SIDE: u32 = 8192;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct LayerId(pub u64);
 
+/// Set on a `LayerId` to address that layer's mask (undo records, journal tiles, stroke targets).
+const MASK_BIT: u64 = 1 << 62;
+
+impl LayerId {
+    /// The id that addresses this layer's mask.
+    pub fn mask(self) -> LayerId {
+        LayerId(self.0 | MASK_BIT)
+    }
+
+    pub fn is_mask(self) -> bool {
+        self.0 & MASK_BIT != 0
+    }
+
+    /// The layer itself (strips the mask bit).
+    pub fn base(self) -> LayerId {
+        LayerId(self.0 & !MASK_BIT)
+    }
+}
+
+/// What strokes paint on the active layer: its pixels or its mask.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum EditTarget {
+    #[default]
+    Pixels,
+    Mask,
+}
+
+fn yes() -> bool {
+    true
+}
+
 /// Only `Pixel` is created in the drawing core; the rest are reserved for later projects.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum LayerKind {
@@ -80,11 +111,30 @@ pub struct LayerProps {
     /// 0..1
     pub opacity: f32,
     pub blend: BlendMode,
+    /// The layer mask (if any) is applied.
+    #[serde(default = "yes")]
+    pub mask_enabled: bool,
+    /// Clipping mask: shows only inside the layer below.
+    #[serde(default)]
+    pub clipped: bool,
+    /// Group collapsed in the Layers panel.
+    #[serde(default)]
+    pub collapsed: bool,
 }
 
 impl LayerProps {
     pub fn named(name: String) -> Self {
-        Self { name, visible: true, locked: false, alpha_lock: false, opacity: 1.0, blend: BlendMode::Normal }
+        Self {
+            name,
+            visible: true,
+            locked: false,
+            alpha_lock: false,
+            opacity: 1.0,
+            blend: BlendMode::Normal,
+            mask_enabled: true,
+            clipped: false,
+            collapsed: false,
+        }
     }
 }
 
@@ -93,6 +143,8 @@ pub struct Layer {
     pub kind: LayerKind,
     pub props: LayerProps,
     pub pixels: Option<TileGrid>,
+    /// Layer mask: alpha = hidden amount, so an empty mask is sparse and hides nothing.
+    pub mask: Option<TileGrid>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Error)]
@@ -124,6 +176,8 @@ pub struct Document {
     /// Bottom to top.
     pub layers: Vec<Layer>,
     pub active: LayerId,
+    /// Whether strokes paint the active layer's pixels or its mask (not saved).
+    pub edit_target: EditTarget,
     next_id: u64,
     next_name: u32,
 }
@@ -131,7 +185,7 @@ pub struct Document {
 impl Document {
     pub fn new(size: UVec2, dpi: f32) -> Self {
         let size = size.clamp(UVec2::ONE, UVec2::splat(MAX_CANVAS_SIDE));
-        let mut d = Self { size, dpi, background: [1.0; 4], layers: Vec::new(), active: LayerId(0), next_id: 1, next_name: 1 };
+        let mut d = Self { size, dpi, background: [1.0; 4], layers: Vec::new(), active: LayerId(0), edit_target: EditTarget::Pixels, next_id: 1, next_name: 1 };
         let first = d.new_pixel_layer();
         d.active = first.id;
         d.layers.push(first);
@@ -141,7 +195,7 @@ impl Document {
     /// Restores a document from saved parts (file loading).
     pub fn from_parts(size: UVec2, dpi: f32, background: [f32; 4], layers: Vec<Layer>, active: LayerId, next_name: u32) -> Self {
         let next_id = layers.iter().map(|l| l.id.0).max().unwrap_or(0) + 1;
-        Self { size, dpi, background, layers, active, next_id, next_name }
+        Self { size, dpi, background, layers, active, edit_target: EditTarget::Pixels, next_id, next_name }
     }
 
     pub fn next_name(&self) -> u32 {
@@ -160,7 +214,18 @@ impl Document {
         self.next_id += 1;
         let props = LayerProps::named(format!("Layer {}", self.next_name));
         self.next_name += 1;
-        Layer { id, kind: LayerKind::Pixel, props, pixels: Some(TileGrid::new(LAYER_FORMAT, self.size)) }
+        Layer { id, kind: LayerKind::Pixel, props, pixels: Some(TileGrid::new(LAYER_FORMAT, self.size)), mask: None }
+    }
+
+    /// The tile grid an id addresses: a layer's pixels, or its mask for [`LayerId::mask`] ids.
+    pub fn grid(&self, id: LayerId) -> Option<&TileGrid> {
+        let l = self.layer(id.base())?;
+        if id.is_mask() { l.mask.as_ref() } else { l.pixels.as_ref() }
+    }
+
+    pub fn grid_mut(&mut self, id: LayerId) -> Option<&mut TileGrid> {
+        let l = self.layer_mut(id.base())?;
+        if id.is_mask() { l.mask.as_mut() } else { l.pixels.as_mut() }
     }
 
     /// The pixel layers as the compositor sees them, bottom to top.
@@ -173,7 +238,7 @@ impl Document {
                     visible: l.props.visible,
                     opacity: l.props.opacity,
                     blend: l.props.blend,
-                    mask: None,
+                    mask: if l.props.mask_enabled { l.mask.as_ref() } else { None },
                 })
             })
             .collect()
@@ -267,7 +332,7 @@ impl Document {
             background: self.background,
             active: self.active,
             next_name: self.next_name,
-            layers: self.layers.iter().map(|l| LayerMeta { id: l.id, kind: l.kind, props: l.props.clone() }).collect(),
+            layers: self.layers.iter().map(|l| LayerMeta { id: l.id, kind: l.kind, props: l.props.clone(), has_mask: l.mask.is_some() }).collect(),
         }
     }
 
@@ -281,6 +346,9 @@ impl Document {
                     let mut l = old.swap_remove(i);
                     l.kind = meta.kind;
                     l.props = meta.props.clone();
+                    if meta.has_mask != l.mask.is_some() {
+                        l.mask = meta.has_mask.then(|| TileGrid::new(LAYER_FORMAT, self.size));
+                    }
                     l
                 }
                 None => Layer {
@@ -288,6 +356,7 @@ impl Document {
                     kind: meta.kind,
                     props: meta.props.clone(),
                     pixels: (meta.kind == LayerKind::Pixel).then(|| TileGrid::new(LAYER_FORMAT, self.size)),
+                    mask: meta.has_mask.then(|| TileGrid::new(LAYER_FORMAT, self.size)),
                 },
             };
             self.next_id = self.next_id.max(meta.id.0 + 1);
@@ -305,6 +374,8 @@ pub struct LayerMeta {
     pub id: LayerId,
     pub kind: LayerKind,
     pub props: LayerProps,
+    #[serde(default)]
+    pub has_mask: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

@@ -11,7 +11,7 @@ use std::path::PathBuf;
 
 /// Undo steps always kept, even over budget (unless they can't fit at all).
 pub const MIN_KEEP: usize = 100;
-const TILE_BYTES: usize = (TILE * TILE * 4) as usize;
+pub const TILE_BYTES: usize = (TILE * TILE * 4) as usize;
 
 /// Tile contents before (or after) an action; `None` = the tile didn't exist.
 pub type TileSnapshot = Vec<(TileKey, Option<Vec<u8>>)>;
@@ -27,6 +27,8 @@ pub enum UndoRecord {
     MoveLayer { id: LayerId, from: usize, to: usize },
     /// Properties to swap back in.
     Props { id: LayerId, props: LayerProps },
+    /// A layer's whole mask to swap back in (`None` = no mask).
+    Mask { id: LayerId, mask: Option<TileGrid> },
     /// Several records undone and redone as one step (applied last to first).
     Group(Vec<UndoRecord>),
 }
@@ -69,6 +71,7 @@ impl UndoRecord {
             UndoRecord::Pixels { tiles, .. } => tiles.iter().map(|(_, b)| b.as_ref().map_or(0, Vec::len)).sum(),
             UndoRecord::AddLayer { layer: Some(l), .. } | UndoRecord::DeleteLayer { layer: Some(l), .. } => layer_bytes(l),
             UndoRecord::Group(records) => records.iter().map(UndoRecord::bytes).sum(),
+            UndoRecord::Mask { mask: Some(m), .. } => m.tile_count() * TILE_BYTES,
             _ => 0,
         }
     }
@@ -79,7 +82,7 @@ impl UndoRecord {
             UndoRecord::Pixels { layer, tiles } => {
                 let keys: Vec<TileKey> = tiles.iter().map(|(k, _)| *k).collect();
                 let changed = Changed { layers: vec![layer], tiles: keys.iter().map(|k| (layer, *k)).collect(), structure: false };
-                let Some(grid) = doc.layer_mut(layer).and_then(|l| l.pixels.as_mut()) else {
+                let Some(grid) = doc.grid_mut(layer) else {
                     return (UndoRecord::Pixels { layer, tiles }, Changed::default());
                 };
                 let current = capture_tiles(gpu, grid, keys);
@@ -113,6 +116,13 @@ impl UndoRecord {
             UndoRecord::Props { id, props } => {
                 let old = doc.set_props(id, props).unwrap_or_else(|_| LayerProps::named(String::new()));
                 (UndoRecord::Props { id, props: old }, Changed { layers: vec![id], tiles: vec![], structure: false })
+            }
+            UndoRecord::Mask { id, mask } => {
+                let old = match doc.layer_mut(id) {
+                    Some(l) => std::mem::replace(&mut l.mask, mask),
+                    None => mask,
+                };
+                (UndoRecord::Mask { id, mask: old }, Changed { layers: vec![id], tiles: vec![], structure: true })
             }
             UndoRecord::Group(records) => {
                 let mut inverses = Vec::with_capacity(records.len());

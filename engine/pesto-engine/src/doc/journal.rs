@@ -74,7 +74,7 @@ impl RawEntry {
             }
         }
         for (layer, keys) in by_layer {
-            let data = match doc.layer(layer).and_then(|l| l.pixels.as_ref()) {
+            let data = match doc.grid(layer) {
                 Some(grid) => grid.read_tiles(gpu, &keys),
                 None => vec![None; keys.len()],
             };
@@ -137,7 +137,7 @@ impl JournalEntry {
     fn apply(&self, doc: &mut Document, gpu: &GpuContext) -> Result<(), FileError> {
         doc.apply_structure(&self.structure);
         for (layer, key, png) in &self.tiles {
-            let Some(grid) = doc.layer_mut(*layer).and_then(|l| l.pixels.as_mut()) else { continue };
+            let Some(grid) = doc.grid_mut(*layer) else { continue };
             match png {
                 Some(p) => grid.write_tile(gpu, *key, &decode_tile_png(p)?),
                 None => {
