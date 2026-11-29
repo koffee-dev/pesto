@@ -1,7 +1,12 @@
 # Builds a checkpoint APK for the owner's tablet: release build (optimised, not debuggable),
 # signed with the debug key, arm64 (the tablet's ABI) only. Writes dist/pesto-<Name>.apk and
-# prints its SHA-256.
-param([Parameter(Mandatory = $true)][string]$Name)
+# prints its SHA-256. With -Publish, also creates the GitHub pre-release <Name> on the current
+# branch (koffee-dev/pesto) with the APK attached and -NotesFile as its description.
+param(
+    [Parameter(Mandatory = $true)][string]$Name,
+    [switch]$Publish,
+    [string]$NotesFile
+)
 $ErrorActionPreference = 'Stop'
 $root = Resolve-Path "$PSScriptRoot\.."
 $env:JAVA_HOME = if ($env:PESTO_JAVA_HOME) { $env:PESTO_JAVA_HOME } else { "$env:USERPROFILE\.jdks\jdk-21.0.13.1+2" }
@@ -25,3 +30,12 @@ $hash = (Get-FileHash $out -Algorithm SHA256).Hash.ToLower()
 "$out"
 "sha256 $hash"
 "size $([math]::Round((Get-Item $out).Length / 1MB, 1)) MB"
+
+if ($Publish) {
+    if (-not $NotesFile) { throw "-Publish needs -NotesFile" }
+    $branch = (git -C $root rev-parse --abbrev-ref HEAD).Trim()
+    git -C $root push origin $branch
+    if ($LASTEXITCODE -ne 0) { throw "git push failed" }
+    gh release create $Name $out --repo koffee-dev/pesto --target $branch --prerelease --title $Name --notes-file $NotesFile
+    if ($LASTEXITCODE -ne 0) { throw "gh release create failed" }
+}
