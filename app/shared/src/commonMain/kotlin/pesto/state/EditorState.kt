@@ -1,0 +1,168 @@
+package pesto.state
+
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import pesto.engine.BrushInfo
+import pesto.engine.Commands
+import pesto.engine.EngineApi
+import pesto.engine.EngineEvent
+import pesto.engine.LayerInfo
+import pesto.engine.props
+import kotlin.math.abs
+import kotlin.jvm.JvmName
+import kotlin.math.floor
+
+enum class Tool { Brush, Eraser }
+
+/** Colour as the colour panel edits it: hue 0..360, saturation/value/alpha 0..1. */
+data class Hsva(val h: Float, val s: Float, val v: Float, val a: Float) {
+    /** sRGB-encoded RGB, 0..1. */
+    fun rgb(): Triple<Float, Float, Float> {
+        val c = v * s
+        val hp = (h.mod(360f)) / 60f
+        val x = c * (1 - abs(hp.mod(2f) - 1))
+        val (r, g, b) = when (floor(hp).toInt()) {
+            0 -> Triple(c, x, 0f)
+            1 -> Triple(x, c, 0f)
+            2 -> Triple(0f, c, x)
+            3 -> Triple(0f, x, c)
+            4 -> Triple(x, 0f, c)
+            else -> Triple(c, 0f, x)
+        }
+        val m = v - c
+        return Triple(r + m, g + m, b + m)
+    }
+}
+
+/** Slider values for one brush; each brush remembers its own (like Fresco). */
+data class BrushSettings(val size: Float, val flow: Float, val opacity: Float, val smoothing: Float)
+
+/** Editor UI state, fed by engine events; user actions become engine commands. */
+class EditorState(private val engine: EngineApi) {
+    var brushes by mutableStateOf<List<BrushInfo>>(emptyList())
+        private set
+    var tool by mutableStateOf(Tool.Brush)
+        private set
+    var brushId by mutableStateOf("")
+        private set
+    var eraserId by mutableStateOf("")
+        private set
+    private val settings = mutableStateMapOf<String, BrushSettings>()
+    var color by mutableStateOf(Hsva(0f, 0f, 0f, 1f))
+        @JvmName("setColorState") private set
+    var layers by mutableStateOf<List<LayerInfo>>(emptyList())
+        private set
+    var activeLayer by mutableStateOf(0L)
+        private set
+    var canUndo by mutableStateOf(false)
+        private set
+    var canRedo by mutableStateOf(false)
+        private set
+    var documentSize by mutableStateOf(0 to 0)
+        private set
+    var documentPath by mutableStateOf("")
+        private set
+    /** Short message shown over the canvas (null = none). */
+    var toast by mutableStateOf<String?>(null)
+    var thumbnails by mutableStateOf<Map<Long, ByteArray>>(emptyMap())
+        private set
+    var lastFrameStats by mutableStateOf<EngineEvent.FrameStats?>(null)
+        private set
+
+    val activeBrushId: String get() = if (tool == Tool.Eraser) eraserId else brushId
+
+    val current: BrushSettings
+        get() = settings[activeBrushId] ?: brushes.firstOrNull { it.id == activeBrushId }?.defaults() ?: BrushSettings(12f, 1f, 1f, 30f)
+
+    private fun BrushInfo.defaults() = BrushSettings(defaultSize, defaultFlow, defaultOpacity, defaultSmoothing)
+
+    private fun isEraser(b: BrushInfo) = b.category == "Erasers"
+
+    fun onEvent(e: EngineEvent) {
+        when (e) {
+            is EngineEvent.Brushes -> {
+                brushes = e.brushes
+                if (brushes.none { it.id == brushId }) brushId = brushes.firstOrNull { !isEraser(it) }?.id ?: ""
+                if (brushes.none { it.id == eraserId }) eraserId = brushes.firstOrNull(::isEraser)?.id ?: brushId
+                sendBrush()
+            }
+            is EngineEvent.LayersChanged -> {
+                layers = e.layers
+                activeLayer = e.active
+            }
+            is EngineEvent.UndoState -> {
+                canUndo = e.canUndo
+                canRedo = e.canRedo
+            }
+            is EngineEvent.DocumentOpened -> {
+                documentSize = e.width to e.height
+                documentPath = e.path
+                thumbnails = emptyMap()
+            }
+            is EngineEvent.StrokeRejected -> toast = when (e.reason) {
+                "Hidden" -> "This layer is hidden"
+                "Locked" -> "This layer is locked"
+                else -> "Can't paint on this layer"
+            }
+            is EngineEvent.Thumbnail -> thumbnails = thumbnails + (e.layer to e.png)
+            is EngineEvent.Error -> toast = e.message
+            is EngineEvent.Recovered -> toast = "Recovered ${e.entries} unsaved change${if (e.entries == 1) "" else "s"}"
+            is EngineEvent.FrameStats -> lastFrameStats = e
+            is EngineEvent.Saved, is EngineEvent.Exported -> {}
+        }
+    }
+
+    private fun sendBrush() {
+        val s = current
+        engine.command(Commands.setBrush(activeBrushId, s.size, s.flow, s.opacity, s.smoothing))
+        engine.command(Commands.setEraser(tool == Tool.Eraser))
+    }
+
+    fun selectTool(t: Tool) {
+        tool = t
+        sendBrush()
+    }
+
+    /** Selects a brush for the current tool (an eraser brush while erasing, a paint brush otherwise). */
+    fun selectBrush(id: String) {
+        if (tool == Tool.Eraser) eraserId = id else brushId = id
+        sendBrush()
+    }
+
+    private fun update(change: (BrushSettings) -> BrushSettings) {
+        settings[activeBrushId] = change(current)
+        sendBrush()
+    }
+
+    fun setSize(px: Float) = update { it.copy(size = px.coerceIn(1f, 1000f)) }
+    fun setFlow(f: Float) = update { it.copy(flow = f.coerceIn(0f, 1f)) }
+    fun setOpacity(o: Float) = update { it.copy(opacity = o.coerceIn(0f, 1f)) }
+    fun setSmoothing(s: Float) = update { it.copy(smoothing = s.coerceIn(0f, 100f)) }
+
+    fun setColor(c: Hsva) {
+        color = c
+        val (r, g, b) = c.rgb()
+        engine.command(Commands.setColor(r, g, b, c.a))
+    }
+
+    fun undo() = engine.command(Commands.undo())
+    fun redo() = engine.command(Commands.redo())
+
+    private fun layer(id: Long) = layers.firstOrNull { it.id == id }
+
+    fun selectLayer(id: Long) = engine.command(Commands.setActiveLayer(id))
+    fun addLayer() = engine.command(Commands.addLayer())
+    fun deleteLayer(id: Long) = engine.command(Commands.deleteLayer(id))
+    fun clearLayer(id: Long) = engine.command(Commands.clearLayer(id))
+    fun moveLayer(id: Long, to: Int) = engine.command(Commands.moveLayer(id, to))
+
+    fun toggleVisible(id: Long) = layer(id)?.let { engine.command(Commands.setLayerProps(id, it.props().copy(visible = !it.visible))) }
+    fun toggleLock(id: Long) = layer(id)?.let { engine.command(Commands.setLayerProps(id, it.props().copy(locked = !it.locked))) }
+    fun toggleAlphaLock(id: Long) = layer(id)?.let { engine.command(Commands.setLayerProps(id, it.props().copy(alphaLock = !it.alphaLock))) }
+    fun setLayerOpacity(id: Long, opacity: Float) =
+        layer(id)?.let { engine.command(Commands.setLayerProps(id, it.props().copy(opacity = opacity.coerceIn(0f, 1f)))) }
+
+    fun requestThumbnails(max: Int) = layers.forEach { engine.command(Commands.requestThumbnail(it.id, max)) }
+}

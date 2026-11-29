@@ -1,7 +1,7 @@
 //! The engine state machine: handles one command at a time on the render thread. `Engine` wraps it
 //! in a thread; replay and tests drive it directly.
 
-use super::commands::{Command, EngineConfig, Event, LayerCommand, LayerInfo};
+use super::commands::{BrushSummary, Command, EngineConfig, Event, LayerCommand, LayerInfo};
 use crate::brush::library::Library;
 use crate::brush::{DabBlend, DabParams, DynamicsEval, StrokeParams, TipShape};
 use crate::doc::file::{self, FileError};
@@ -261,6 +261,10 @@ impl Core {
                 Err(e) => self.error(format!("cannot read {}: {e}", path.display())),
             },
             Command::RequestThumbnail { layer, max } => self.thumbnail(layer, max),
+            Command::RequestBrushes => {
+                let list = self.library.presets.iter().map(|p| BrushSummary { id: p.id.clone(), name: p.name.clone(), category: p.category.clone(), defaults: p.defaults }).collect();
+                self.events.push(Event::Brushes(list));
+            }
             Command::Background => {
                 self.commit_stroke();
                 self.save();

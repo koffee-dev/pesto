@@ -1,5 +1,6 @@
 //! Messages between the UI and the engine. Low-frequency commands also travel as JSON from Kotlin.
 
+use crate::brush::StrokeDefaults;
 use crate::doc::{LayerId, LayerKind, LayerProps, PaintBlock};
 use crate::geom::ViewTransform;
 use crate::input::{InputSample, StrokePhase, ToolKind};
@@ -42,6 +43,8 @@ pub enum Command {
     ImportImage(Vec<u8>),
     /// Same as `ImportImage`, reading the bytes from a file (avoids huge JSON from Kotlin).
     ImportImageFile(PathBuf),
+    /// Asks for `Event::Brushes`.
+    RequestBrushes,
     /// Layer thumbnail as PNG, at most `max` px on its long side.
     RequestThumbnail { layer: LayerId, max: u32 },
     /// App went to the background: finish any stroke and save.
@@ -53,6 +56,15 @@ pub enum Command {
     StopRecording(PathBuf),
     /// Render and present a frame. `vsync_ns` is on the same clock as input timestamps.
     RequestFrame { vsync_ns: i64 },
+}
+
+/// A brush as the brush panel lists it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct BrushSummary {
+    pub id: String,
+    pub name: String,
+    pub category: String,
+    pub defaults: StrokeDefaults,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -67,6 +79,7 @@ pub enum Event {
     DocumentOpened { size: UVec2, dpi: f32, path: PathBuf },
     LayersChanged { layers: Vec<LayerInfo>, active: LayerId },
     Thumbnail { layer: LayerId, png: Vec<u8> },
+    Brushes(Vec<BrushSummary>),
     UndoState { can_undo: bool, can_redo: bool },
     StrokeRejected { reason: PaintBlock },
     Saved { path: PathBuf },

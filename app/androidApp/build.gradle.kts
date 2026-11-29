@@ -29,6 +29,7 @@ android {
         versionCode = 1
         versionName = "0.1.0"
     }
+    sourceSets["main"].assets.srcDir(engineDir.resolve("assets"))
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_21
         targetCompatibility = JavaVersion.VERSION_21

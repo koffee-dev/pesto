@@ -24,7 +24,19 @@ data class LayerInfo(
     val blend: String,
 )
 
+/** A brush from the engine's library, with its default slider values. */
+data class BrushInfo(
+    val id: String,
+    val name: String,
+    val category: String,
+    val defaultSize: Float,
+    val defaultFlow: Float,
+    val defaultOpacity: Float,
+    val defaultSmoothing: Float,
+)
+
 sealed interface EngineEvent {
+    data class Brushes(val brushes: List<BrushInfo>) : EngineEvent
     data class DocumentOpened(val width: Int, val height: Int, val dpi: Float, val path: String) : EngineEvent
     data class LayersChanged(val layers: List<LayerInfo>, val active: Long) : EngineEvent
     class Thumbnail(val layer: Long, val png: ByteArray) : EngineEvent
@@ -79,6 +91,16 @@ object EngineEvents {
                 body.jsonObject.getValue("layer").jsonPrimitive.long,
                 body.jsonObject.getValue("png").jsonArray.map { it.jsonPrimitive.int.toByte() }.toByteArray(),
             )
+            "Brushes" -> EngineEvent.Brushes(body.jsonArray.map { b ->
+                val o = b.jsonObject
+                val d = o.getValue("defaults").jsonObject
+                BrushInfo(
+                    o.getValue("id").jsonPrimitive.content, o.getValue("name").jsonPrimitive.content,
+                    o.getValue("category").jsonPrimitive.content,
+                    d.getValue("size_px").jsonPrimitive.float, d.getValue("flow").jsonPrimitive.float,
+                    d.getValue("opacity").jsonPrimitive.float, d.getValue("smoothing").jsonPrimitive.float,
+                )
+            })
             "UndoState" -> EngineEvent.UndoState(
                 body.jsonObject.getValue("can_undo").jsonPrimitive.boolean,
                 body.jsonObject.getValue("can_redo").jsonPrimitive.boolean,

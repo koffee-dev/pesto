@@ -148,3 +148,17 @@ fn journal_compacts_over_threshold() {
     assert!(saves >= 2, "journal never compacted ({saves} saves)");
     assert!(std::fs::metadata(dir.path().join("doc.journal")).map_or(0, |m| m.len()) == 0);
 }
+
+#[test]
+fn brushes_are_listed_on_request() {
+    let dir = tempfile::tempdir().unwrap();
+    let brushes = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../assets/brushes");
+    let e = Engine::start(EngineConfig { cache_dir: dir.path().join("cache"), brushes_dir: Some(brushes), ..Default::default() });
+    e.send(Command::RequestBrushes);
+    let list = events(&e).into_iter().find_map(|ev| match ev {
+        Event::Brushes(b) => Some(b),
+        _ => None,
+    }).expect("no Brushes event");
+    assert!(list.iter().any(|b| b.id == "pesto.sketch.pencil" && b.category == "Sketching"));
+    assert!(list.len() >= 13);
+}

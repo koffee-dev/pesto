@@ -89,6 +89,9 @@ class CanvasController(
         pushView()
     }
 
+    /** Zooms about the centre of the viewport (keyboard zoom). */
+    fun zoomBy(factor: Float) = navigate(GestureAction.Navigate(0f, 0f, factor, 0f, viewportW / 2f, viewportH / 2f))
+
     /** Applies a navigation step from a source other than touch (keyboard, mouse wheel). */
     fun navigate(n: GestureAction.Navigate) {
         viewController.navigate(n)

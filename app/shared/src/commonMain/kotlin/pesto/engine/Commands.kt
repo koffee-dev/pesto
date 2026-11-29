@@ -49,6 +49,7 @@ object Commands {
     fun save() = unit("Save")
     fun exportPng(path: String) = tagged("ExportPng", JsonPrimitive(path))
     fun importImageFile(path: String) = tagged("ImportImageFile", JsonPrimitive(path))
+    fun requestBrushes() = unit("RequestBrushes")
     fun undo() = unit("Undo")
     fun redo() = unit("Redo")
     fun background() = unit("Background")
