@@ -105,4 +105,29 @@ class LayersPanelTest {
         onNodeWithContentDescription("Visibility C").performClick()
         assertTrue("\"visible\":false" in engine.commands.last(), engine.commands.last())
     }
+
+    @Test fun tappingSelectedRowOpensLayerMenu() = editor {
+        onNodeWithTag("layer-row-4").performClick() // already active
+        mainClock.advanceTimeBy(1000)
+        assertEquals(pesto.ui.editor.Popover.LayerActions, ui.popover)
+    }
+
+    @Test fun doubleTapRowOpensLayerMenu() = editor {
+        onNodeWithTag("layer-row-2").performTouchInput { doubleClick() }
+        mainClock.advanceTimeBy(1000)
+        assertEquals(pesto.ui.editor.Popover.LayerActions, ui.popover)
+        assertTrue(engine.commands.contains("""{"Layer":{"SetActive":{"id":2}}}"""))
+    }
+
+    @Test fun dragRowOntoLayerGroupsThem() = editor {
+        // B dropped onto A (both inside G): a new group of the two.
+        val from = row(2); val to = row(1)
+        onNodeWithTag("layer-row-2").performTouchInput {
+            down(center); advanceEventTime(800)
+            moveBy(Offset(0f, (to.center.y - from.center.y) / 2)); moveBy(Offset(0f, (to.center.y - from.center.y) / 2))
+            up()
+        }
+        waitForIdle()
+        assertEquals("""{"Layer":{"Group":{"ids":[1,2]}}}""", engine.commands.last())
+    }
 }

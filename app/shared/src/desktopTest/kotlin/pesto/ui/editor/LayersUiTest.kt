@@ -40,11 +40,11 @@ class LayersUiTest {
     }
 
     @Test fun thumbnailLongPressDragReorders() = editor {
-        // Drag the bottom layer (Layer 1) up one slot: engine index 0 -> 1.
+        // Drag the bottom layer (Layer 1) into the gap above Layer 2: engine index 0 -> 1.
         onNodeWithContentDescription("Layer Layer 1").performTouchInput {
             down(center)
             advanceEventTime(800)
-            moveBy(Offset(0f, -40f)); moveBy(Offset(0f, -33f))
+            moveBy(Offset(0f, -20f)); moveBy(Offset(0f, -20f))
             up()
         }
         waitForIdle()

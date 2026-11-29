@@ -93,6 +93,6 @@ class PanelScreenshots {
         engine.sync(); engine.pollEvents().forEach(state::onEvent)
         state.setClipped(ids[2], true)
         engine.sync(); engine.pollEvents().forEach(state::onEvent)
-        shoot("layers-panel", 300, 560, engine, state) { LayersPanel(state, androidx.compose.ui.Modifier.height(500.dp)) }
+        shoot("layers-panel", 300, 560, engine, state) { LayersPanel(state, pesto.ui.editor.UiState(), androidx.compose.ui.Modifier.height(500.dp)) }
     }
 }

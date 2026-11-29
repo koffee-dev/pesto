@@ -437,6 +437,21 @@ class EditorState(
     fun group(ids: Collection<Long>) = engine.command(Commands.group(ids))
     fun ungroup(id: Long) = engine.command(Commands.ungroup(id))
     fun moveInto(id: Long, group: Long?, index: Int) = engine.command(Commands.moveInto(id, group, index))
+    /**
+     * Groups `moved` with `target` (a layer dropped onto another). When they are in different
+     * groups, `moved` first joins `target`'s group just above it.
+     */
+    fun groupWith(moved: Long, target: Long) {
+        val m = layer(moved) ?: return
+        val t = layer(target) ?: return
+        if (m.parent != t.parent) {
+            val siblings = layers.filter { it.parent == t.parent && it.id != moved }
+            moveInto(moved, t.parent, siblings.indexOfFirst { it.id == target } + 1)
+        }
+        val order = layers.map { it.id }
+        group(listOf(moved, target).sortedBy { order.indexOf(it) })
+    }
+
     fun copyLayer(id: Long) { engine.command(Commands.copyLayer(id)); hasLayerClipboard = true }
     fun cutLayer(id: Long) { engine.command(Commands.cutLayer(id)); hasLayerClipboard = true }
     fun pasteLayer() = engine.command(Commands.pasteLayer())

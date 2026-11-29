@@ -71,11 +71,11 @@ fun EditorScreen(
                 if (ui.thumbnailsVisible && side != SidePanel.Layers) {
                     // Top edge sits 30 dp below the top of the taskbar's middle group, as captured.
                     val groupTop = (height - top - TaskbarMiddleGroupHeight) / 2
-                    LayerThumbnails(state, ui, Modifier.padding(top = groupTop + 30.dp, end = 18.dp))
+                    LayerThumbnails(state, ui, preferredTop = groupTop + 30.dp, areaHeight = height - top, modifier = Modifier.padding(end = 18.dp))
                 }
                 when (side) {
                     SidePanel.LayerProperties -> LayerPropertiesPanel(state)
-                    SidePanel.Layers -> pesto.ui.panels.LayersPanel(state)
+                    SidePanel.Layers -> pesto.ui.panels.LayersPanel(state, ui)
                     else -> {}
                 }
                 Taskbar(state, ui)

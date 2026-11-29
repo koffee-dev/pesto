@@ -53,6 +53,13 @@ class UiState {
         }
     }
 
+    /** Opens [p] pointing at [anchor] (stays open if it already is). */
+    fun open(p: Popover, anchor: Rect) {
+        paperColor = false
+        popoverAnchor = anchor
+        popover = p
+    }
+
     /** The Color popover for the paper colour. */
     fun openPaperColor(anchor: Rect) {
         popoverAnchor = anchor
