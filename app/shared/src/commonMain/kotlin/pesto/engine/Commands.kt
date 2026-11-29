@@ -86,6 +86,13 @@ object Commands {
         put("flip_x", flipX)
     })
 
+    /** Eyedropper at canvas px; answered by [EngineEvent.ColorPicked]. */
+    fun pickColor(x: Float, y: Float, allLayers: Boolean) = tagged("PickColor", buildJsonObject {
+        put("x", x)
+        put("y", y)
+        put("all_layers", allLayers)
+    })
+
     fun requestThumbnail(layer: Long, max: Int) = tagged("RequestThumbnail", buildJsonObject {
         put("layer", layer)
         put("max", max)

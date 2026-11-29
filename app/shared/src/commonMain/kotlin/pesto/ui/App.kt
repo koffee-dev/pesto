@@ -44,6 +44,8 @@ class AppModel(val engine: EngineApi) {
         onViewChanged = { state.zoomPercent = (it.zoom * 100f).roundToInt() }
         onHover = { x, y -> state.hover = if (x != null && y != null) x to y else null }
         onRotationSnap = Haptics::tick
+        pickMode = { state.pickMode }
+        onPick = state::pick
     }
 }
 
@@ -64,6 +66,7 @@ fun App(
         engine.command(Commands.requestBrushes())
         while (true) {
             withFrameNanos { }
+            controller.tick()
             for (e in engine.pollEvents()) {
                 state.onEvent(e)
                 if (e is EngineEvent.DocumentOpened) controller.setDocumentSize(e.width, e.height)

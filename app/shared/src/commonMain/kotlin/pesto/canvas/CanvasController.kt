@@ -11,6 +11,7 @@ import pesto.input.GestureConfig
 import pesto.input.PointerEvent
 import pesto.input.ViewController
 import pesto.input.ViewTransform
+import pesto.input.monotonicNs
 
 /** One raw pointer sample in screen px (platform hosts fill these from their native events). */
 data class RawSample(
@@ -27,12 +28,16 @@ data class RawSample(
  * samples (converted to canvas px) to the engine, and keeps the engine's view in sync with
  * navigation gestures. Platform hosts only translate native events and draw frames.
  */
+enum class PickPhase { Start, Move, End }
+
 class CanvasController(
     private val engine: EngineApi,
     gestures: GestureConfig,
     snapAngleDeg: Float,
+    clockNs: () -> Long = ::monotonicNs,
 ) {
-    private val classifier = GestureClassifier(gestures)
+    private val classifier = GestureClassifier(gestures, clockNs)
+    private val pickStrokes = HashSet<Long>()
     private val viewController = ViewController(snapAngleDeg)
     private val strokeTools = HashMap<Long, ToolKind>()
     private var canvasW = 1
@@ -59,6 +64,12 @@ class CanvasController(
     var onRotationSnap: () -> Unit
         get() = viewController.onSnap
         set(v) { viewController.onSnap = v }
+
+    /** When true (eyedropper tool), pen and finger strokes pick colours instead of painting. */
+    var pickMode: () -> Boolean = { false }
+
+    /** Eyedropper progress in screen px (long press, or a stroke in [pickMode]). */
+    var onPick: (PickPhase, Float, Float) -> Unit = { _, _, _ -> }
 
     /** Called whenever something changed that needs a new frame. */
     var onNeedsFrame: () -> Unit = {}
@@ -132,35 +143,65 @@ class CanvasController(
             is PointerEvent.Down -> onHover(null, null)
             else -> {}
         }
-        for (action in classifier.onEvent(event)) {
-            when (action) {
-                is GestureAction.StrokeBegin -> {
-                    strokeTools[action.pointerId] = action.tool
-                    onStrokeStart()
-                    send(StrokePhase.Down, action.pointerId, samples, emptyMap())
-                }
-                is GestureAction.StrokeMove -> send(StrokePhase.Move, action.pointerId, samples, predicted)
-                is GestureAction.StrokeEnd -> {
-                    send(StrokePhase.Up, action.pointerId, samples, emptyMap())
-                    strokeTools.remove(action.pointerId)
-                    onStrokeEnd()
-                }
-                is GestureAction.StrokeCancel -> {
-                    send(StrokePhase.Cancel, action.pointerId, emptyMap(), emptyMap())
-                    strokeTools.remove(action.pointerId)
-                    onStrokeEnd()
-                }
-                is GestureAction.Navigate -> navigate(action)
-                GestureAction.NavigateEnd -> {}
-                GestureAction.Undo -> engine.command(Commands.undo())
-                GestureAction.Redo -> engine.command(Commands.redo())
-                GestureAction.FitCanvas -> {
-                    userMoved = false
-                    fit()
-                }
+        for (action in classifier.onEvent(event)) apply(action, samples, predicted)
+        onNeedsFrame()
+    }
+
+    /** Runs time-based gestures (long-press eyedropper); call once per frame. */
+    fun tick() {
+        for (action in classifier.poll()) apply(action, emptyMap(), emptyMap())
+    }
+
+    private fun pick(phase: PickPhase, x: Float, y: Float) {
+        val (cx, cy) = viewController.view.screenToCanvas(x, y)
+        engine.command(Commands.pickColor(cx, cy, allLayers = true))
+        onPick(phase, x, y)
+        onNeedsFrame()
+    }
+
+    private fun lastPoint(id: Long, samples: Map<Long, List<RawSample>>): RawSample? = samples[id]?.lastOrNull()
+
+    private fun apply(action: GestureAction, samples: Map<Long, List<RawSample>>, predicted: Map<Long, List<RawSample>>) {
+        when (action) {
+            is GestureAction.StrokeBegin -> if (pickMode()) {
+                pickStrokes += action.pointerId
+                lastPoint(action.pointerId, samples)?.let { pick(PickPhase.Start, it.x, it.y) }
+            } else {
+                strokeTools[action.pointerId] = action.tool
+                onStrokeStart()
+                send(StrokePhase.Down, action.pointerId, samples, emptyMap())
+            }
+            is GestureAction.StrokeMove -> if (action.pointerId in pickStrokes) {
+                lastPoint(action.pointerId, samples)?.let { pick(PickPhase.Move, it.x, it.y) }
+            } else {
+                send(StrokePhase.Move, action.pointerId, samples, predicted)
+            }
+            is GestureAction.StrokeEnd -> if (pickStrokes.remove(action.pointerId)) {
+                lastPoint(action.pointerId, samples)?.let { pick(PickPhase.End, it.x, it.y) }
+            } else {
+                send(StrokePhase.Up, action.pointerId, samples, emptyMap())
+                strokeTools.remove(action.pointerId)
+                onStrokeEnd()
+            }
+            is GestureAction.StrokeCancel -> if (!pickStrokes.remove(action.pointerId)) {
+                send(StrokePhase.Cancel, action.pointerId, emptyMap(), emptyMap())
+                strokeTools.remove(action.pointerId)
+                onStrokeEnd()
+            } else {
+                onPick(PickPhase.End, Float.NaN, Float.NaN)
+            }
+            is GestureAction.LongPress -> pick(PickPhase.Start, action.x, action.y)
+            is GestureAction.LongPressMove -> pick(PickPhase.Move, action.x, action.y)
+            is GestureAction.LongPressEnd -> pick(PickPhase.End, action.x, action.y)
+            is GestureAction.Navigate -> navigate(action)
+            GestureAction.NavigateEnd -> {}
+            GestureAction.Undo -> engine.command(Commands.undo())
+            GestureAction.Redo -> engine.command(Commands.redo())
+            GestureAction.FitCanvas -> {
+                userMoved = false
+                fit()
             }
         }
-        onNeedsFrame()
     }
 
     private fun pack(list: List<RawSample>, into: FloatArray, t: LongArray): Pair<FloatArray, LongArray> {

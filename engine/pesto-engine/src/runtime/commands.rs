@@ -53,6 +53,9 @@ pub enum Command {
     SaveBrush { id: String, dir: PathBuf },
     /// Layer thumbnail as PNG, at most `max` px on its long side.
     RequestThumbnail { layer: LayerId, max: u32 },
+    /// Eyedropper: colour at canvas px (`x`, `y`) of the whole image over the paper, or of the
+    /// active layer alone. Answered with [`Event::ColorPicked`].
+    PickColor { x: f32, y: f32, all_layers: bool },
     /// App went to the background: finish any stroke and save.
     Background,
     Foreground,
@@ -85,6 +88,8 @@ pub enum Event {
     DocumentOpened { size: UVec2, dpi: f32, path: PathBuf },
     LayersChanged { layers: Vec<LayerInfo>, active: LayerId },
     Thumbnail { layer: LayerId, png: Vec<u8> },
+    /// Straight (non-premultiplied) sRGB-encoded RGBA, 0..1.
+    ColorPicked([f32; 4]),
     Brushes(Vec<BrushSummary>),
     BrushPreset(BrushPreset),
     UndoState { can_undo: bool, can_redo: bool },

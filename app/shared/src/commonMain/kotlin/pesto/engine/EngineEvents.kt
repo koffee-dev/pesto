@@ -48,6 +48,8 @@ sealed interface EngineEvent {
     data class Saved(val path: String) : EngineEvent
     data class Exported(val path: String) : EngineEvent
     data class Recovered(val entries: Int) : EngineEvent
+    /** Straight sRGB RGBA 0..1; alpha 0 = nothing there. */
+    data class ColorPicked(val rgba: List<Float>) : EngineEvent
     data class FrameStats(val inputToPresentMs: Float, val frameMs: Float) : EngineEvent
     data class Error(val message: String) : EngineEvent
 }
@@ -116,6 +118,7 @@ object EngineEvents {
                 body.jsonObject.getValue("input_to_present_ms").jsonPrimitive.float,
                 body.jsonObject.getValue("frame_ms").jsonPrimitive.float,
             )
+            "ColorPicked" -> EngineEvent.ColorPicked(body.jsonArray.map { it.jsonPrimitive.float })
             "Error" -> EngineEvent.Error((body as JsonPrimitive).content)
             else -> null
         }

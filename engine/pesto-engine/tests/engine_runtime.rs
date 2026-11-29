@@ -194,3 +194,31 @@ fn brush_presets_can_be_edited_live_and_saved() {
     assert_eq!(saved.spacing, 0.33);
     assert!(lib.tips.iter().any(|(n, _)| n == "tips/pencil.png"), "tip image not saved with the brush");
 }
+
+fn picked(e: &Engine) -> [f32; 4] {
+    events(e).into_iter().rev().find_map(|ev| if let Event::ColorPicked(c) = ev { Some(c) } else { None }).expect("no ColorPicked event")
+}
+
+#[test]
+fn pick_color_returns_composite_pixel() {
+    let dir = tempfile::tempdir().unwrap();
+    let e = start(dir.path());
+    e.send(Command::SetColor([1.0, 0.0, 0.0, 1.0]));
+    draw_line(&e, 128.0, true);
+    e.send(Command::PickColor { x: 128.0, y: 128.0, all_layers: true });
+    let c = picked(&e);
+    assert!(c[0] > 0.97 && c[1] < 0.03 && c[2] < 0.03 && c[3] > 0.99, "picked {c:?}");
+    // Active layer only, away from the stroke: transparent.
+    e.send(Command::PickColor { x: 128.0, y: 40.0, all_layers: false });
+    assert_eq!(picked(&e)[3], 0.0);
+}
+
+#[test]
+fn pick_color_outside_canvas_returns_paper() {
+    let dir = tempfile::tempdir().unwrap();
+    let e = start(dir.path());
+    e.send(Command::PickColor { x: -10.0, y: -10.0, all_layers: true });
+    assert_eq!(picked(&e), [1.0, 1.0, 1.0, 1.0]);
+    e.send(Command::PickColor { x: 60.0, y: 60.0, all_layers: true });
+    assert_eq!(picked(&e), [1.0, 1.0, 1.0, 1.0]);
+}

@@ -36,6 +36,23 @@ data class Hsva(val h: Float, val s: Float, val v: Float, val a: Float) {
     }
 }
 
+/** HSV of sRGB-encoded r, g, b (0..1). */
+fun hsvaOf(r: Float, g: Float, b: Float, a: Float): Hsva {
+    val max = maxOf(r, g, b)
+    val min = minOf(r, g, b)
+    val d = max - min
+    val h = when {
+        d == 0f -> 0f
+        max == r -> 60f * (((g - b) / d).mod(6f))
+        max == g -> 60f * ((b - r) / d + 2f)
+        else -> 60f * ((r - g) / d + 4f)
+    }
+    return Hsva(h, if (max == 0f) 0f else d / max, max, a)
+}
+
+/** Eyedropper loupe: where the finger/pen is (canvas-host px) and the colours it compares. */
+data class Loupe(val x: Float, val y: Float, val previous: Hsva, val current: Hsva)
+
 /** Slider values for one brush; each brush remembers its own (like Fresco). */
 data class BrushSettings(val size: Float, val flow: Float, val opacity: Float, val smoothing: Float)
 
@@ -89,6 +106,15 @@ class EditorState(private val engine: EngineApi, haptics: () -> Unit = pesto.pla
         private set
     /** Every frame's timing, for the latency overlay and the device report. */
     val frameStats = pesto.debug.FrameStatsWindow(windowMs = 2000)
+    /** Eyedropper loupe while picking (null = not picking). */
+    var loupe by mutableStateOf<Loupe?>(null)
+        private set
+    private var pickedAny = false
+    /** Most recent colours first (Fresco keeps 18). */
+    var recentColors by mutableStateOf<List<Hsva>>(emptyList())
+        private set
+    /** Eyedropper tool: strokes pick colours instead of painting. */
+    val pickMode: Boolean get() = frescoTool == FrescoTool.Eyedropper
     /** Preset being edited in the brush lab. */
     var brushPreset by mutableStateOf<kotlinx.serialization.json.JsonObject?>(null)
 
@@ -137,6 +163,14 @@ class EditorState(private val engine: EngineApi, haptics: () -> Unit = pesto.pla
                 frameStats.add(clockMs(), e.inputToPresentMs, e.frameMs)
             }
             is EngineEvent.BrushPreset -> brushPreset = e.json
+            is EngineEvent.ColorPicked -> {
+                val l = loupe ?: return
+                if (e.rgba.size < 4 || e.rgba[3] <= 0f) return
+                val c = hsvaOf(e.rgba[0], e.rgba[1], e.rgba[2], 1f)
+                setColor(c)
+                pickedAny = true
+                loupe = l.copy(current = c)
+            }
             is EngineEvent.Saved -> unsaved = false
             is EngineEvent.Exported -> {}
         }
@@ -233,6 +267,25 @@ class EditorState(private val engine: EngineApi, haptics: () -> Unit = pesto.pla
         engine.command(Commands.setColor(r, g, b, c.a))
     }
 
+    /** Eyedropper progress from the canvas (long press or the Eyedropper tool), canvas-host px. */
+    fun pick(phase: pesto.canvas.PickPhase, x: Float, y: Float) {
+        when (phase) {
+            pesto.canvas.PickPhase.Start -> {
+                pickedAny = false
+                loupe = Loupe(x, y, color, color)
+            }
+            pesto.canvas.PickPhase.Move -> loupe = loupe?.copy(x = x, y = y)
+            pesto.canvas.PickPhase.End -> {
+                if (pickedAny) addRecentColor(color)
+                loupe = null
+            }
+        }
+    }
+
+    fun addRecentColor(c: Hsva) {
+        recentColors = (listOf(c) + recentColors.filter { it != c }).take(MAX_RECENT_COLORS)
+    }
+
     fun undo() = engine.command(Commands.undo())
     fun redo() = engine.command(Commands.redo())
 
@@ -252,6 +305,8 @@ class EditorState(private val engine: EngineApi, haptics: () -> Unit = pesto.pla
 
     fun requestThumbnails(max: Int) = layers.forEach { engine.command(Commands.requestThumbnail(it.id, max)) }
 }
+
+const val MAX_RECENT_COLORS = 18
 
 private val start = kotlin.time.TimeSource.Monotonic.markNow()
 

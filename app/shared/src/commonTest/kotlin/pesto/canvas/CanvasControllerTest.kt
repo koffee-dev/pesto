@@ -106,4 +106,39 @@ class CanvasControllerTest {
         c.handle(PointerEvent.Down(p(1, PointerKind.Stylus, 50f, 50f, 0)), mapOf(1L to listOf(raw(50f, 50f, 0))))
         assertTrue(asked > 0)
     }
+
+    @Test
+    fun longPressSendsPickColorInCanvasSpace() {
+        val e = FakeEngine()
+        var now = 0L
+        val c = CanvasController(e, GestureConfig(), snapAngleDeg = 5f, clockNs = { now }).apply {
+            setDocumentSize(1000, 1000)
+            setViewport(800, 800)
+        }
+        val picks = mutableListOf<Pair<PickPhase, Pair<Float, Float>>>()
+        c.onPick = { phase, x, y -> picks += phase to (x to y) }
+        c.handle(PointerEvent.Down(p(1, PointerKind.Finger, 32f, 32f, 0)), emptyMap())
+        now = 600_000_000
+        c.tick()
+        assertEquals(listOf(PickPhase.Start to (32f to 32f)), picks)
+        assertTrue(e.commands.last().startsWith("""{"PickColor":{"x":0.0,"y":0.0"""), e.commands.last())
+        c.handle(PointerEvent.Up(p(1, PointerKind.Finger, 32f, 32f, 700)), emptyMap())
+        assertEquals(PickPhase.End, picks.last().first)
+        assertTrue(e.strokes.isEmpty())
+    }
+
+    @Test
+    fun eyedropperModeTurnsPenStrokeIntoPicks() {
+        val e = FakeEngine()
+        val c = controller(e)
+        c.pickMode = { true }
+        val phases = mutableListOf<PickPhase>()
+        c.onPick = { phase, _, _ -> phases += phase }
+        c.handle(PointerEvent.Down(p(1, PointerKind.Stylus, 100f, 100f, 0)), mapOf(1L to listOf(raw(100f, 100f, 0))))
+        c.handle(PointerEvent.Move(listOf(p(1, PointerKind.Stylus, 120f, 100f, 8))), mapOf(1L to listOf(raw(120f, 100f, 8))))
+        c.handle(PointerEvent.Up(p(1, PointerKind.Stylus, 120f, 100f, 10)), mapOf(1L to listOf(raw(120f, 100f, 10))))
+        assertEquals(listOf(PickPhase.Start, PickPhase.Move, PickPhase.End), phases)
+        assertTrue(e.strokes.isEmpty())
+        assertEquals(3, e.commands.count { it.startsWith("{\"PickColor\"") })
+    }
 }

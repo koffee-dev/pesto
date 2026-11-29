@@ -41,6 +41,10 @@ sealed interface GestureAction {
     data object Undo : GestureAction
     data object Redo : GestureAction
     data object FitCanvas : GestureAction
+    /** A still finger held for [GestureConfig.longPressMs]: the eyedropper starts at (x, y), screen px. */
+    data class LongPress(val x: Float, val y: Float) : GestureAction
+    data class LongPressMove(val x: Float, val y: Float) : GestureAction
+    data class LongPressEnd(val x: Float, val y: Float) : GestureAction
 }
 
 data class GestureConfig(
@@ -55,6 +59,10 @@ data class GestureConfig(
     /** A pinch-in to below this scale within [quickPinchMs] fits the canvas to the screen. */
     val quickPinchScale: Float = 0.6f,
     val quickPinchMs: Long = 300,
+    /** Fresco's long-press eyedropper (Settings > Touch); fires after [longPressMs] within [longPressSlopPx]. */
+    val longPressEyedropper: Boolean = true,
+    val longPressMs: Long = 500,
+    val longPressSlopPx: Float = 15f,
 )
 
 private const val NS_PER_MS = 1_000_000L
@@ -63,7 +71,7 @@ private const val NS_PER_MS = 1_000_000L
  * Routes pen and touch input: the pen always draws; fingers navigate (and draw only when finger
  * drawing is on); touches are ignored while the pen is drawing or hovering (palm rejection).
  */
-class GestureClassifier(var config: GestureConfig) {
+class GestureClassifier(var config: GestureConfig, private val clockNs: () -> Long = ::monotonicNs) {
     private var penStroke: Long? = null
     private var penNear = false
     private val fingers = LinkedHashMap<Long, Pointer>()
@@ -79,6 +87,23 @@ class GestureClassifier(var config: GestureConfig) {
     private var baseCentroid = 0f to 0f
     private var baseDistance = 0f
     private var baseAngle = 0f
+    private var longPressArmed = false
+    private var longPressDownNs = 0L
+    private var longPressing = false
+    private var lastFinger: Pointer? = null
+
+    /**
+     * Time-based gestures (the long press) need no input to fire: call every frame with the same
+     * clock passed to the constructor.
+     */
+    fun poll(): List<GestureAction> {
+        val f = lastFinger
+        if (!longPressArmed || longPressing || f == null) return emptyList()
+        if (clockNs() - longPressDownNs < config.longPressMs * NS_PER_MS) return emptyList()
+        longPressArmed = false
+        longPressing = true
+        return listOf(GestureAction.LongPress(f.x, f.y))
+    }
 
     fun onEvent(e: PointerEvent): List<GestureAction> = when (e) {
         is PointerEvent.Down -> down(e.p)
@@ -102,6 +127,7 @@ class GestureClassifier(var config: GestureConfig) {
             if (penStroke != null) return out
             fingerStroke?.let { out += GestureAction.StrokeCancel(it); fingerStroke = null }
             if (navigating) { out += GestureAction.NavigateEnd; navigating = false }
+            endLongPress(out)
             // Fingers already down stay ignored until lifted.
             blocked += fingers.keys
             fingers.clear()
@@ -121,12 +147,16 @@ class GestureClassifier(var config: GestureConfig) {
             moved = false
             navigating = false
             cumulativeScale = 1f
+            lastFinger = p
+            longPressArmed = config.longPressEyedropper && !config.fingerDrawing
+            longPressDownNs = clockNs()
             if (config.fingerDrawing) {
                 fingerStroke = p.id
                 fingerStrokeStartNs = p.timeNs
                 out += GestureAction.StrokeBegin(p.id, ToolKind.Finger)
             }
         } else {
+            longPressArmed = false
             maxFingers = maxOf(maxFingers, fingers.size)
             fingerStroke?.let { id ->
                 if (p.timeNs - fingerStrokeStartNs <= config.palmCancelMs * NS_PER_MS) {
@@ -152,9 +182,16 @@ class GestureClassifier(var config: GestureConfig) {
                 p.id == penStroke -> if (out.none { it == GestureAction.StrokeMove(p.id) }) out += GestureAction.StrokeMove(p.id)
                 p.id in fingers -> {
                     fingers[p.id] = p
+                    lastFinger = p
+                    if (longPressing) {
+                        out += GestureAction.LongPressMove(p.x, p.y)
+                        continue
+                    }
                     fingerMoved = true
                     val s = fingerStart.getValue(p.id)
-                    if (hypot(p.x - s.x, p.y - s.y) > config.tapSlopPx) moved = true
+                    val d = hypot(p.x - s.x, p.y - s.y)
+                    if (d > config.longPressSlopPx) longPressArmed = false
+                    if (d > config.tapSlopPx) moved = true
                 }
             }
         }
@@ -179,6 +216,12 @@ class GestureClassifier(var config: GestureConfig) {
         }
         if (blocked.remove(p.id) || fingers.remove(p.id) == null) return out
         fingerStart.remove(p.id)
+        longPressArmed = false
+        if (longPressing) {
+            longPressing = false
+            out += GestureAction.LongPressEnd(p.x, p.y)
+            return out
+        }
         if (p.id == fingerStroke) {
             fingerStroke = null
             out += GestureAction.StrokeEnd(p.id)
@@ -209,6 +252,7 @@ class GestureClassifier(var config: GestureConfig) {
         penStroke?.let { out += GestureAction.StrokeCancel(it) }
         fingerStroke?.let { out += GestureAction.StrokeCancel(it) }
         if (navigating) out += GestureAction.NavigateEnd
+        endLongPress(out)
         penStroke = null
         fingerStroke = null
         navigating = false
@@ -216,6 +260,14 @@ class GestureClassifier(var config: GestureConfig) {
         fingerStart.clear()
         blocked.clear()
         return out
+    }
+
+    private fun endLongPress(out: MutableList<GestureAction>) {
+        longPressArmed = false
+        if (longPressing) {
+            longPressing = false
+            lastFinger?.let { out += GestureAction.LongPressEnd(it.x, it.y) }
+        }
     }
 
     private fun centroid(): Pair<Float, Float> {
@@ -255,3 +307,8 @@ class GestureClassifier(var config: GestureConfig) {
         return nav
     }
 }
+
+private val clockStart = kotlin.time.TimeSource.Monotonic.markNow()
+
+/** Monotonic nanoseconds (for time-based gestures). */
+fun monotonicNs(): Long = clockStart.elapsedNow().inWholeNanoseconds

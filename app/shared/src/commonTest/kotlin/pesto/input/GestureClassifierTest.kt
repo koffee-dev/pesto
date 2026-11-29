@@ -197,4 +197,46 @@ class GestureClassifierTest {
         )
         assertTrue(out.none { it == GestureAction.Undo })
     }
+
+    @Test
+    fun fingerLongPressEmitsLongPress() {
+        var now = 0L
+        val g = GestureClassifier(GestureConfig(), clockNs = { now })
+        assertEquals(emptyList(), g.feed(PointerEvent.Down(p(1, PointerKind.Finger, 100f, 100f, 0))))
+        now = 400 * MS
+        g.feed(PointerEvent.Move(listOf(p(1, PointerKind.Finger, 104f, 102f, 400))))
+        assertEquals(emptyList(), g.poll())
+        now = 520 * MS
+        assertEquals(listOf<GestureAction>(GestureAction.LongPress(104f, 102f)), g.poll())
+        assertEquals(emptyList(), g.poll(), "fires once")
+        assertEquals(listOf<GestureAction>(GestureAction.LongPressMove(150f, 120f)),
+            g.feed(PointerEvent.Move(listOf(p(1, PointerKind.Finger, 150f, 120f, 600)))))
+        assertEquals(listOf<GestureAction>(GestureAction.LongPressEnd(150f, 120f)),
+            g.feed(PointerEvent.Up(p(1, PointerKind.Finger, 150f, 120f, 700))))
+    }
+
+    @Test
+    fun movingFingerCancelsLongPress() {
+        var now = 0L
+        val g = GestureClassifier(GestureConfig(), clockNs = { now })
+        g.feed(PointerEvent.Down(p(1, PointerKind.Finger, 100f, 100f, 0)))
+        now = 100 * MS
+        val pan = g.feed(PointerEvent.Move(listOf(p(1, PointerKind.Finger, 160f, 100f, 100))))
+        assertTrue(pan.any { it is GestureAction.Navigate })
+        now = 800 * MS
+        assertEquals(emptyList(), g.poll())
+    }
+
+    @Test
+    fun noLongPressWithTwoFingersOrFingerDrawing() {
+        var now = 0L
+        val g = GestureClassifier(GestureConfig(), clockNs = { now })
+        g.feed(PointerEvent.Down(p(1, PointerKind.Finger, 100f, 100f, 0)), PointerEvent.Down(p(2, PointerKind.Finger, 300f, 100f, 10)))
+        now = 900 * MS
+        assertEquals(emptyList(), g.poll())
+        val d = GestureClassifier(GestureConfig(fingerDrawing = true), clockNs = { now })
+        d.feed(PointerEvent.Down(p(1, PointerKind.Finger, 100f, 100f, 0)))
+        now = 2000 * MS
+        assertEquals(emptyList(), d.poll())
+    }
 }

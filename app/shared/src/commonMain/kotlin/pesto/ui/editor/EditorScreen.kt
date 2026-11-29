@@ -48,6 +48,7 @@ fun EditorScreen(
         Box(workspace) {
             canvas(Modifier.fillMaxSize())
             HoverCursor(state, Modifier.fillMaxSize())
+            state.loupe?.let { LoupeView(it) }
         }
         // Floating elements over the workspace.
         Box(workspace) {

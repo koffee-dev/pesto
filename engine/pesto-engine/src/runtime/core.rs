@@ -269,6 +269,7 @@ impl Core {
                 Err(e) => self.error(format!("cannot read {}: {e}", path.display())),
             },
             Command::RequestThumbnail { layer, max } => self.thumbnail(layer, max),
+            Command::PickColor { x, y, all_layers } => self.pick_color(x, y, all_layers),
             Command::RequestBrushPreset(id) => {
                 let preset = self.library.get(&id);
                 self.events.push(Event::BrushPreset(preset));
@@ -412,6 +413,38 @@ impl Core {
             }
             Err(e) => self.error(e),
         }
+    }
+
+    fn pick_color(&mut self, x: f32, y: f32, all_layers: bool) {
+        let Some(d) = &self.doc else { return };
+        let size = d.doc.size.as_ivec2();
+        let p = IVec2::new(x.floor() as i32, y.floor() as i32);
+        let inside = p.x >= 0 && p.y >= 0 && p.x < size.x && p.y < size.y;
+        let read = |l: &crate::doc::Layer| -> [f32; 4] {
+            let Some(grid) = l.pixels.as_ref() else { return [0.0; 4] };
+            let px = grid.read_rgba8(&self.gpu, IRect { min: p, max: p + IVec2::ONE });
+            [px[0] as f32 / 255.0, px[1] as f32 / 255.0, px[2] as f32 / 255.0, px[3] as f32 / 255.0]
+        };
+        // Premultiplied, sRGB-encoded, blended in gamma space like the compositor (Normal mode).
+        let premul = if all_layers {
+            let mut acc = d.doc.background;
+            if inside {
+                for l in d.doc.layers.iter().filter(|l| l.props.visible) {
+                    let s = read(l).map(|c| c * l.props.opacity);
+                    for i in 0..4 {
+                        acc[i] = s[i] + acc[i] * (1.0 - s[3]);
+                    }
+                }
+            }
+            acc
+        } else if inside {
+            d.doc.layer(d.doc.active).map_or([0.0; 4], read)
+        } else {
+            [0.0; 4]
+        };
+        let a = premul[3];
+        let color = if a > 0.0 { [premul[0] / a, premul[1] / a, premul[2] / a, a].map(|c| c.clamp(0.0, 1.0)) } else { [0.0; 4] };
+        self.events.push(Event::ColorPicked(color));
     }
 
     fn thumbnail(&mut self, layer: LayerId, max: u32) {
