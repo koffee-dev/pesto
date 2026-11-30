@@ -180,6 +180,9 @@ class EditorState(
     /** Selection tool: the shape strokes draw, how it combines, and the shape in progress. */
     var selectionKind by mutableStateOf(SelectionKind.Lasso)
     var selectionCombine by mutableStateOf(SelectionCombine.Replace)
+    /** Magic wand: colour tolerance in percent, and whether it samples the visible artwork. */
+    var wandTolerance by mutableStateOf(30f)
+    var wandAllLayers by mutableStateOf(false)
     var selectionDraft by mutableStateOf<SelectionDraft?>(null)
         private set
     /** Bumped while a selection shape is drawn (the draft's points are not snapshot state). */
@@ -628,6 +631,10 @@ class EditorState(
     fun selectAll() = selectionAction("All")
     fun deselect() = selectionAction("Deselect")
     fun invertSelection() = selectionAction("Invert")
+    fun featherSelection(radius: Float) = engine.command(Commands.featherSelection(radius))
+
+    /** Selection bar Transform: the Move & transform tool on the selected part of the layer. */
+    fun transformSelection() = selectFrescoTool(FrescoTool.MoveTransform)
 
     /** Pen/finger drags in the Move & transform or Selection tool (screen px of the canvas view). */
     fun toolPointer(phase: pesto.canvas.PickPhase, x: Float, y: Float) {
@@ -638,6 +645,10 @@ class EditorState(
         lastToolPoint = p
         when (phase) {
             pesto.canvas.PickPhase.Start -> {
+                if (selectionKind == SelectionKind.MagicWand) {
+                    engine.command(Commands.selectWand(p.first, p.second, wandTolerance / 100f, wandAllLayers, effectiveCombine.engine))
+                    return
+                }
                 val draft = selectionDraft?.takeIf { it.kind == SelectionKind.Polygon && selectionKind == SelectionKind.Polygon }
                     ?: SelectionDraft(selectionKind)
                 draft.start(p.first, p.second)

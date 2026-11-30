@@ -284,6 +284,16 @@ object FrescoIcons {
         stroke("M10 3L17 8.5L14.3 16.5H5.7L3 8.5Z", 1.3f)
         fill(circle(10f, 3f, 1.4f))
     }
+    val MagicWand = icon("MagicWand") {
+        stroke("M3.5 16.5L12 8", 1.8f)
+        fill("M14.5 2.5L15.3 4.7L17.5 5.5L15.3 6.3L14.5 8.5L13.7 6.3L11.5 5.5L13.7 4.7Z")
+        fill(circle(17f, 11f, 1f))
+        fill(circle(9f, 3.5f, 0.9f))
+    }
+    val Feather = icon("Feather") {
+        stroke("M5 15C5 9 9 4 16 3C15 10 11 14 5 15Z", 1.3f)
+        stroke("M3 17L11 9", 1.3f)
+    }
     val SelectAll = icon("SelectAll") {
         stroke("M3 3H6M8.5 3H11.5M14 3H17V6M17 8.5V11.5M17 14V17H14M11.5 17H8.5M6 17H3V14M3 11.5V8.5M3 6V3", 1.3f)
         fill("M6.5 6.5H13.5V13.5H6.5Z")

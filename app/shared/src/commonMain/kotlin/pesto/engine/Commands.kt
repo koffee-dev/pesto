@@ -177,6 +177,13 @@ object Commands {
             put("mode", mode)
         })
     })
+    /** Magic wand at canvas px; `tolerance` 0..1. */
+    fun selectWand(x: Float, y: Float, tolerance: Float, allLayers: Boolean, mode: String) = selection(buildJsonObject {
+        put("Wand", buildJsonObject {
+            put("x", x); put("y", y); put("tolerance", tolerance); put("all_layers", allLayers); put("mode", mode)
+        })
+    })
+    fun featherSelection(radius: Float) = selection(buildJsonObject { put("Feather", buildJsonObject { put("radius", radius) }) })
     /** All, Deselect, Invert, Clear, Fill, Copy, Cut or Mask. */
     fun selectionAction(name: String) = selection(JsonPrimitive(name))
 

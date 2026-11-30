@@ -8,7 +8,7 @@ import pesto.ui.kit.PanelPositions
 import pesto.ui.kit.ToastState
 
 /** Transient popovers: at most one is open, and touching the canvas closes it. */
-enum class Popover { Brushes, BrushSettings, Color, SizeWell, FlowWell, SmoothingWell, LayerActions, AddLayer, FrameActions, MotionSettings, Help, Share, DocumentSettings }
+enum class Popover { Brushes, BrushSettings, Color, SizeWell, FlowWell, SmoothingWell, LayerActions, AddLayer, FrameActions, MotionSettings, WandTolerance, Feather, Help, Share, DocumentSettings }
 
 /** Panels docked on the right; they stay open while drawing. */
 enum class SidePanel { LayerProperties, Precision }

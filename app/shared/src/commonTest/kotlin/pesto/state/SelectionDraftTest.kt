@@ -71,4 +71,18 @@ class SelectionDraftTest {
         state.toolPointer(PickPhase.End, 50f, 50f)
         assertTrue("Deselect" in engine.commands.last(), engine.commands.last())
     }
+
+    @Test fun theMagicWandSelectsOnATap() {
+        val engine = RecordingEngine()
+        val state = EditorState(engine)
+        state.selectFrescoTool(FrescoTool.Selection)
+        state.selectionKind = SelectionKind.MagicWand
+        state.wandTolerance = 40f
+        state.wandAllLayers = true
+        state.toolPointer(PickPhase.Start, 30f, 40f)
+        val cmd = engine.commands.last()
+        assertTrue("Wand" in cmd && "0.4" in cmd && "\"all_layers\":true" in cmd && "Replace" in cmd, cmd)
+        state.toolPointer(PickPhase.End, 30f, 40f)
+        assertEquals(cmd, engine.commands.last(), "pen-up sends nothing more")
+    }
 }

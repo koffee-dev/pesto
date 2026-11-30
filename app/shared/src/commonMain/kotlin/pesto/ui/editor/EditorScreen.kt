@@ -65,7 +65,7 @@ fun EditorScreen(
                 pesto.ui.panels.BrushSettingsPanel(state, ui.positions)
             }
             if (state.motionEnabled) MotionBar(state, ui, Modifier.align(Alignment.BottomCenter).padding(bottom = 16.dp))
-            SelectionBar(state, Modifier.align(Alignment.BottomCenter).padding(bottom = if (state.motionEnabled) 150.dp else 16.dp))
+            SelectionBar(state, ui, Modifier.align(Alignment.BottomCenter).padding(bottom = if (state.motionEnabled) 150.dp else 16.dp))
             // Above the Motion bar when both are shown.
             TransformBar(state, Modifier.align(Alignment.BottomCenter).padding(bottom = if (state.motionEnabled) 150.dp else 16.dp))
         }

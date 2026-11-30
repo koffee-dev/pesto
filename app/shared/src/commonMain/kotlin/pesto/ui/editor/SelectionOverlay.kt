@@ -26,6 +26,12 @@ import pesto.state.SelectionKind
 import pesto.ui.icons.FrescoIcons
 import pesto.ui.kit.IconButton
 import pesto.ui.kit.frescoSurface
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
 
 private fun path(points: List<Pair<Float, Float>>, view: ViewTransform, close: Boolean): Path? {
     if (points.size < 2) return null
@@ -48,7 +54,8 @@ private fun DrawScope.ants(p: Path, phase: Float) {
 /** Marching ants around the selection, and the shape being drawn with the Selection tool. */
 @Composable
 fun SelectionOverlay(state: EditorState, modifier: Modifier = Modifier) {
-    val outline = state.selectionOutline
+    // While the selected part is being transformed, the box shows where it goes instead.
+    val outline = if (state.transform != null) emptyList() else state.selectionOutline
     val draft = state.selectionDraft
     if (outline.isEmpty() && draft == null) return
     @Suppress("UNUSED_VARIABLE") val version = state.selectionDraftVersion
@@ -74,8 +81,9 @@ fun SelectionOverlay(state: EditorState, modifier: Modifier = Modifier) {
 
 /** Fresco's selection action bar: shown while something is selected. */
 @Composable
-fun SelectionBar(state: EditorState, modifier: Modifier = Modifier) {
+fun SelectionBar(state: EditorState, ui: UiState, modifier: Modifier = Modifier) {
     if (!state.hasSelection || state.transform != null) return
+    var featherAnchor by remember { mutableStateOf(Rect.Zero) }
     Row(
         modifier.frescoSurface().padding(horizontal = 8.dp, vertical = 4.dp).testTag("selection-bar"),
         horizontalArrangement = Arrangement.spacedBy(2.dp),
@@ -88,5 +96,8 @@ fun SelectionBar(state: EditorState, modifier: Modifier = Modifier) {
         IconButton(FrescoIcons.Copy, "Copy to new layer", { state.selectionAction("Copy") }, size = 38.dp)
         IconButton(FrescoIcons.Cut, "Cut to new layer", { state.selectionAction("Cut") }, size = 38.dp)
         IconButton(FrescoIcons.Mask, "Mask selection", { state.selectionAction("Mask") }, size = 38.dp)
+        IconButton(FrescoIcons.Feather, "Feather selection", { ui.toggle(Popover.Feather, featherAnchor) }, size = 38.dp,
+            modifier = Modifier.onGloballyPositioned { featherAnchor = it.boundsInWindow() })
+        IconButton(FrescoIcons.MoveTransform, "Transform selection", { state.transformSelection() }, size = 38.dp)
     }
 }

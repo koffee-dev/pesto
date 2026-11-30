@@ -5,8 +5,8 @@ import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.sin
 
-/** Fresco's selection shapes (Magic wand and Paint selection come later). */
-enum class SelectionKind(val label: String) { Lasso("Lasso"), Rectangle("Rectangle"), Ellipse("Ellipse"), Polygon("Polygon") }
+/** Fresco's selection shapes (Paint selection comes later). The magic wand selects on a tap. */
+enum class SelectionKind(val label: String) { Lasso("Lasso"), Rectangle("Rectangle"), Ellipse("Ellipse"), Polygon("Polygon"), MagicWand("Magic wand") }
 
 /** How the next shape combines with the selection (engine names). */
 enum class SelectionCombine(val engine: String) { Replace("Replace"), Add("Add"), Subtract("Subtract") }
@@ -36,7 +36,7 @@ class SelectionDraft(val kind: SelectionKind) {
 
     fun move(x: Float, y: Float) {
         when (kind) {
-            SelectionKind.Lasso -> {
+            SelectionKind.Lasso, SelectionKind.MagicWand -> {
                 val (lx, ly) = pts.last()
                 if (hypot(x - lx, y - ly) >= 1f) pts += x to y
             }
@@ -68,7 +68,7 @@ class SelectionDraft(val kind: SelectionKind) {
 
     /** The shape as a polygon (null when it would select nothing). */
     fun polygon(): List<Pair<Float, Float>>? = when (kind) {
-        SelectionKind.Lasso -> pts.takeIf { it.size >= 3 }?.toList()
+        SelectionKind.Lasso, SelectionKind.MagicWand -> pts.takeIf { it.size >= 3 }?.toList()
         SelectionKind.Polygon -> pts.takeIf { it.size >= 3 }?.toList()
         SelectionKind.Rectangle -> corners()?.let { (a, b) -> listOf(a.first to a.second, b.first to a.second, b.first to b.second, a.first to b.second) }
         SelectionKind.Ellipse -> corners()?.let { (a, b) ->
@@ -85,7 +85,7 @@ class SelectionDraft(val kind: SelectionKind) {
 
     /** The outline to preview while drawing (open for the lasso and an unfinished polygon). */
     fun preview(): List<Pair<Float, Float>> = when (kind) {
-        SelectionKind.Lasso -> pts
+        SelectionKind.Lasso, SelectionKind.MagicWand -> pts
         SelectionKind.Polygon -> pts + listOfNotNull(hover)
         else -> polygon().orEmpty()
     }

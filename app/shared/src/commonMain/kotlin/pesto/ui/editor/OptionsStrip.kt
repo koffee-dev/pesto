@@ -87,6 +87,7 @@ fun OptionsStrip(state: EditorState, ui: UiState) {
                         pesto.state.SelectionKind.Rectangle -> FrescoIcons.SelectRectangle
                         pesto.state.SelectionKind.Ellipse -> FrescoIcons.SelectEllipse
                         pesto.state.SelectionKind.Polygon -> FrescoIcons.SelectPolygon
+                        pesto.state.SelectionKind.MagicWand -> FrescoIcons.MagicWand
                     }
                     IconButton(icon, k.label, { state.cancelSelectionDraft(); state.selectionKind = k }, selected = state.selectionKind == k, size = 32.dp)
                 }
@@ -100,6 +101,14 @@ fun OptionsStrip(state: EditorState, ui: UiState) {
                     IconButton(icon, label, { state.selectionCombine = c }, selected = state.selectionCombine == c, size = 32.dp)
                 }
                 Box(Modifier.width(24.dp).height(1.dp).background(Color(0xFF4A4A4A)))
+                if (state.selectionKind == pesto.state.SelectionKind.MagicWand) {
+                    Well("${state.wandTolerance.roundToInt()}", null, state.wandTolerance, 0f..100f, { state.wandTolerance = it },
+                        onOpen = { ui.toggle(Popover.WandTolerance, anchors["tolerance"] ?: Rect.Zero) },
+                        modifier = Modifier.anchor("tolerance").semanticsLabel("Tolerance"))
+                    IconButton(FrescoIcons.Layers, "Sample all layers", { state.wandAllLayers = !state.wandAllLayers },
+                        selected = state.wandAllLayers, size = 32.dp)
+                    Box(Modifier.width(24.dp).height(1.dp).background(Color(0xFF4A4A4A)))
+                }
                 IconButton(FrescoIcons.SelectAll, "Select all", { state.selectAll() }, size = 32.dp)
             }
         }

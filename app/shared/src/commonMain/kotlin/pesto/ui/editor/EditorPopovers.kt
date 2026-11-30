@@ -7,6 +7,10 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.Role
@@ -15,6 +19,7 @@ import pesto.state.EditorState
 import pesto.ui.icons.FrescoIcons
 import pesto.ui.kit.FrescoText
 import pesto.ui.kit.Menu
+import pesto.ui.kit.PillButton
 import pesto.ui.kit.Popover as PopoverBox
 import pesto.ui.kit.PopoverSide
 import pesto.ui.kit.SliderRow
@@ -29,7 +34,7 @@ fun EditorPopovers(state: EditorState, ui: UiState, onAddBrushes: () -> Unit) {
     val p = ui.popover ?: return
     val side = when (p) {
         Popover.LayerActions, Popover.AddLayer -> PopoverSide.Left
-        Popover.FrameActions, Popover.MotionSettings -> PopoverSide.Top
+        Popover.FrameActions, Popover.MotionSettings, Popover.Feather -> PopoverSide.Top
         else -> PopoverSide.Right
     }
     PopoverBox(ui.popoverAnchor, side, onDismiss = ui::close) {
@@ -42,8 +47,25 @@ fun EditorPopovers(state: EditorState, ui: UiState, onAddBrushes: () -> Unit) {
             Popover.LayerActions -> LayerActionsMenu(state, ui)
             Popover.AddLayer -> AddLayerMenu(state, ui)
             Popover.FrameActions -> FrameActionsMenu(state, ui)
+            Popover.WandTolerance -> WellSlider("Tolerance", state.wandTolerance, 0f..100f, 1f, { "${it.roundToInt()}%" }) { state.wandTolerance = it }
+            Popover.Feather -> FeatherContent(state, ui)
             Popover.MotionSettings -> MotionSettingsContent(state)
             else -> {}
+        }
+    }
+}
+
+/** Selection bar Feather: radius slider and Apply. */
+@Composable
+private fun FeatherContent(state: EditorState, ui: UiState) {
+    var radius by remember { mutableStateOf(10f) }
+    Column(Modifier.width(260.dp).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        SliderRow("Feather", radius, 1f..100f, 1f, default = 10f, format = { "${it.roundToInt()} px" }, onChange = { radius = it })
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+            PillButton("Apply", primary = true) {
+                state.featherSelection(radius)
+                ui.close()
+            }
         }
     }
 }
