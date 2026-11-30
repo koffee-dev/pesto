@@ -160,6 +160,15 @@ object Commands {
     fun renameDocument(name: String) = tagged("RenameDocument", JsonPrimitive(name))
     fun importBrushes(path: String) = tagged("ImportBrushes", JsonPrimitive(path))
 
+    private fun transform(body: JsonElement) = tagged("Transform", body)
+    fun transformBegin() = transform(JsonPrimitive("Begin"))
+    fun transformCommit() = transform(JsonPrimitive("Commit"))
+    fun transformCancel() = transform(JsonPrimitive("Cancel"))
+    /** `[a, b, c, d, e, f]`: x' = a·x + b·y + c, y' = d·x + e·y + f (canvas px). */
+    fun transformUpdate(m: List<Float>) = transform(buildJsonObject {
+        put("Update", buildJsonObject { putJsonArray("matrix") { m.forEach { add(it) } } })
+    })
+
     private fun motion(body: JsonElement) = tagged("Motion", body)
     fun motionEnable() = motion(JsonPrimitive("Enable"))
     fun motionDisable() = motion(JsonPrimitive("Disable"))

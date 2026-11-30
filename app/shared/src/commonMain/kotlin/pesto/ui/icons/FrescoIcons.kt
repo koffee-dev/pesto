@@ -278,6 +278,16 @@ object FrescoIcons {
         fill("M3.4 3.4V8.4H8.4Z")
     }
     val Check = icon("Check") { stroke("M4 10.5L8 14.5L16 5.5", 1.8f) }
+    val FlipHorizontal = icon("FlipHorizontal") {
+        stroke("M10 2.5V4.5M10 7V9M10 11.5V13.5M10 16V17.5", 1.4f)
+        fill("M8 5L8 15L2.5 15Z")
+        stroke("M12 5L12 15L17.5 15Z", 1.3f)
+    }
+    val FlipVertical = icon("FlipVertical") {
+        stroke("M2.5 10H4.5M7 10H9M11.5 10H13.5M16 10H17.5", 1.4f)
+        fill("M5 8L15 8L15 2.5Z")
+        stroke("M5 12L15 12L15 17.5Z", 1.3f)
+    }
     val TouchShortcut = icon("TouchShortcut") {
         stroke(circle(10f, 10f, 7.4f))
         fill(circle(10f, 10f, 3f))

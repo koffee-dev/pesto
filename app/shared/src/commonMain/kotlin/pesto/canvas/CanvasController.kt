@@ -68,6 +68,14 @@ class CanvasController(
     /** When true (eyedropper tool), pen and finger strokes pick colours instead of painting. */
     var pickMode: () -> Boolean = { false }
 
+    /** When true (Move & transform tool), pen and finger strokes drive the transform box. */
+    var transformMode: () -> Boolean = { false }
+
+    /** Move & transform drag in screen px (Start / Move / End). */
+    var onTransform: (PickPhase, Float, Float) -> Unit = { _, _, _ -> }
+
+    private val transformStrokes = HashSet<Long>()
+
     /** Eyedropper progress in screen px (long press, or a stroke in [pickMode]). */
     var onPick: (PickPhase, Float, Float) -> Unit = { _, _, _ -> }
 
@@ -166,7 +174,10 @@ class CanvasController(
 
     private fun apply(action: GestureAction, samples: Map<Long, List<RawSample>>, predicted: Map<Long, List<RawSample>>) {
         when (action) {
-            is GestureAction.StrokeBegin -> if (pickMode()) {
+            is GestureAction.StrokeBegin -> if (transformMode()) {
+                transformStrokes += action.pointerId
+                lastPoint(action.pointerId, samples)?.let { onTransform(PickPhase.Start, it.x, it.y) }
+            } else if (pickMode()) {
                 pickStrokes += action.pointerId
                 lastPoint(action.pointerId, samples)?.let { pick(PickPhase.Start, it.x, it.y) }
             } else {
@@ -174,19 +185,25 @@ class CanvasController(
                 onStrokeStart()
                 send(StrokePhase.Down, action.pointerId, samples, emptyMap())
             }
-            is GestureAction.StrokeMove -> if (action.pointerId in pickStrokes) {
+            is GestureAction.StrokeMove -> if (action.pointerId in transformStrokes) {
+                lastPoint(action.pointerId, samples)?.let { onTransform(PickPhase.Move, it.x, it.y) }
+            } else if (action.pointerId in pickStrokes) {
                 lastPoint(action.pointerId, samples)?.let { pick(PickPhase.Move, it.x, it.y) }
             } else {
                 send(StrokePhase.Move, action.pointerId, samples, predicted)
             }
-            is GestureAction.StrokeEnd -> if (pickStrokes.remove(action.pointerId)) {
+            is GestureAction.StrokeEnd -> if (transformStrokes.remove(action.pointerId)) {
+                lastPoint(action.pointerId, samples)?.let { onTransform(PickPhase.End, it.x, it.y) } ?: onTransform(PickPhase.End, Float.NaN, Float.NaN)
+            } else if (pickStrokes.remove(action.pointerId)) {
                 lastPoint(action.pointerId, samples)?.let { pick(PickPhase.End, it.x, it.y) }
             } else {
                 send(StrokePhase.Up, action.pointerId, samples, emptyMap())
                 strokeTools.remove(action.pointerId)
                 onStrokeEnd()
             }
-            is GestureAction.StrokeCancel -> if (!pickStrokes.remove(action.pointerId)) {
+            is GestureAction.StrokeCancel -> if (transformStrokes.remove(action.pointerId)) {
+                onTransform(PickPhase.End, Float.NaN, Float.NaN)
+            } else if (!pickStrokes.remove(action.pointerId)) {
                 send(StrokePhase.Cancel, action.pointerId, emptyMap(), emptyMap())
                 strokeTools.remove(action.pointerId)
                 onStrokeEnd()

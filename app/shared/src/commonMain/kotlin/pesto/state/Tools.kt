@@ -10,7 +10,7 @@ enum class FrescoTool(val label: String, val hasSubmenu: Boolean, val built: Boo
     VectorBrush("Vector brushes", hasSubmenu = true, built = true),
     Eraser("Eraser", hasSubmenu = true, built = true),
     Smudge("Smudge", hasSubmenu = true, built = false),
-    MoveTransform("Move and transform", hasSubmenu = true, built = false),
+    MoveTransform("Move and transform", hasSubmenu = true, built = true),
     Selection("Selection tools", hasSubmenu = true, built = false),
     Fill("Fill", hasSubmenu = false, built = false),
     Shapes("Shapes", hasSubmenu = true, built = false),

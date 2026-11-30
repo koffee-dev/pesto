@@ -51,7 +51,12 @@ class AppModel(val engine: EngineApi, store: SettingsStore = MemorySettingsStore
     val controller = CanvasController(engine, GestureConfig(), snapAngleDeg = 5f).apply {
         onStrokeStart = state::beginStroke
         onStrokeEnd = state::endStroke
-        onViewChanged = { state.zoomPercent = (it.zoom * 100f).roundToInt() }
+        onViewChanged = {
+            state.zoomPercent = (it.zoom * 100f).roundToInt()
+            state.view = it
+        }
+        transformMode = { state.transformMode }
+        onTransform = state::transformPointer
         onHover = { x, y -> state.hover = if (x != null && y != null) x to y else null }
         onRotationSnap = Haptics::tick
         pickMode = { state.pickMode }

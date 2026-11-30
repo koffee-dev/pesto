@@ -84,6 +84,8 @@ sealed interface EngineEvent {
     data class FrameStats(val inputToPresentMs: Float, val frameMs: Float) : EngineEvent
     data class Error(val message: String) : EngineEvent
     data class Motion(val info: MotionInfo) : EngineEvent
+    /** Move & transform started (with the layer's content bounds x0, y0, x1, y1) or ended. */
+    data class Transform(val active: Boolean, val bounds: List<Float>) : EngineEvent
 }
 
 /** Parses the engine's event JSON (serde's externally tagged enum encoding). */
@@ -182,6 +184,10 @@ object EngineEvents {
                 ),
             )
             "Error" -> EngineEvent.Error((body as JsonPrimitive).content)
+            "Transform" -> EngineEvent.Transform(
+                body.jsonObject.getValue("active").jsonPrimitive.boolean,
+                body.jsonObject.getValue("bounds").jsonArray.map { it.jsonPrimitive.float },
+            )
             else -> null
         }
     }

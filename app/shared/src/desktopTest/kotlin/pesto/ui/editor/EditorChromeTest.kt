@@ -108,6 +108,23 @@ class EditorChromeTest {
         assertEquals("pesto.vector.taper", state.activeBrushId, "back on vector brushes: the vector brush used last")
     }
 
+    @Test fun moveAndTransformShowsTheBoxAndItsBar() = chrome {
+        onNodeWithContentDescription("Move and transform").performClick()
+        waitForIdle()
+        assertEquals(FrescoTool.MoveTransform, state.frescoTool)
+        assertTrue(engine.commands.last().contains("Begin"))
+        state.onEvent(EngineEvent.Transform(true, listOf(100f, 100f, 300f, 250f)))
+        waitForIdle()
+        onNodeWithTag("transform-box").assertExists()
+        onNodeWithTag("transform-bar").assertExists()
+        onNodeWithContentDescription("Flip horizontal").performClick()
+        waitForIdle()
+        assertTrue(engine.commands.last().contains("Update"), engine.commands.last())
+        onNodeWithText("Done").performClick()
+        waitForIdle()
+        assertTrue(engine.commands.last().contains("Commit"))
+    }
+
     @Test fun undoDisabledWithoutHistory() = chrome {
         onNodeWithContentDescription("Undo").assertIsNotEnabled()
         state.onEvent(EngineEvent.UndoState(canUndo = true, canRedo = false))

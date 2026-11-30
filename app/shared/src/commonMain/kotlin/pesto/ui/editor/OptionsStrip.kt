@@ -48,7 +48,7 @@ fun OptionsStrip(state: EditorState, ui: UiState) {
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             val tool = state.frescoTool
-            if (tool != FrescoTool.Eraser) {
+            if (tool != FrescoTool.Eraser && tool != FrescoTool.MoveTransform) {
                 ColorChip(state.color, 30.dp, Modifier.anchor("color"), "Brush color") {
                     ui.toggle(Popover.Color, anchors["color"] ?: Rect.Zero)
                 }

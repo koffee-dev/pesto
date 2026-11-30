@@ -169,6 +169,20 @@ class EditorState(
     /** Most recent colours first (Fresco keeps 18). */
     var recentColors by mutableStateOf<List<Hsva>>(emptyList())
         private set
+    /** The canvas view (zoom, pan, rotation) for on-canvas overlays. */
+    var view by mutableStateOf(pesto.input.ViewTransform())
+    /** Move & transform box in progress (null when none). */
+    var transform by mutableStateOf<TransformSession?>(null)
+        private set
+    /** Bumped on every transform change (the session's matrix is not snapshot state). */
+    var transformVersion by mutableStateOf(0)
+        private set
+    /** The Move & transform tool is selected: strokes drive the transform box. */
+    val transformMode: Boolean get() = frescoTool == FrescoTool.MoveTransform
+    /** Layer the last Begin was refused for (empty or a group); not retried until it changes. */
+    private var transformRefused: Long? = null
+    /** A Begin was sent and its answer has not arrived yet. */
+    private var transformPending = false
     /** Eyedropper tool: strokes pick colours instead of painting. */
     val pickMode: Boolean get() = frescoTool == FrescoTool.Eyedropper
     /** Preset being edited in the brush lab. */
@@ -196,11 +210,30 @@ class EditorState(
                 if (brushes.none { it.id == eraserId }) eraserId = brushes.firstOrNull(::isEraser)?.id ?: brushId
                 sendBrush()
             }
+            is EngineEvent.Transform -> {
+                val wasActive = transform != null
+                transformPending = false
+                if (e.active && e.bounds.size == 4) {
+                    transform = TransformSession(e.bounds[0], e.bounds[1], e.bounds[2], e.bounds[3])
+                    transformRefused = null
+                } else {
+                    if (transform == null && transformMode) transformRefused = activeLayer
+                    transform = null
+                    // Done, undo or another edit applied the box: keep the tool boxing the layer.
+                    if (wasActive && transformMode) beginTransform()
+                }
+                transformVersion++
+            }
             is EngineEvent.LayersChanged -> {
+                val activeBefore = activeLayer
                 layers = e.layers
                 activeLayer = e.active
                 editTarget = e.editTarget
                 selectedLayers = selectedLayers.filter { id -> e.layers.any { it.id == id } }.toSet()
+                // Selecting another layer applies the box (the engine commits it); the tool then
+                // starts a new box on the newly active layer.
+                if (activeBefore != e.active) transformRefused = null
+                if (transformMode && transform == null && transformRefused != e.active) beginTransform()
             }
             is EngineEvent.Motion -> {
                 val before = motion
@@ -297,6 +330,7 @@ class EditorState(
     }
 
     fun selectTool(t: Tool) {
+        if (transformMode) commitTransform()
         tool = t
         frescoTool = if (t == Tool.Eraser) FrescoTool.Eraser else FrescoTool.PixelBrush
         sendBrush()
@@ -308,7 +342,13 @@ class EditorState(
      */
     fun selectFrescoTool(t: FrescoTool): Boolean {
         if (!t.built) return false
+        if (transformMode && t != FrescoTool.MoveTransform && t != FrescoTool.Color) commitTransform()
         when (t) {
+            FrescoTool.MoveTransform -> {
+                frescoTool = t
+                transformRefused = null
+                if (transform == null) beginTransform()
+            }
             FrescoTool.PixelBrush -> selectTool(Tool.Brush)
             FrescoTool.VectorBrush -> {
                 tool = Tool.Brush
@@ -558,6 +598,51 @@ class EditorState(
 
     fun requestThumbnails(max: Int) = layers.forEach { engine.command(Commands.requestThumbnail(it.id, max)) }
 
+    // ---- Move & transform --------------------------------------------------------------------
+
+    fun beginTransform() {
+        if (transformPending) return
+        transformPending = true
+        engine.command(Commands.transformBegin())
+    }
+
+    /** Applies the box (Done). The tool stays selected and boxes the layer again. */
+    fun commitTransform() {
+        if (transform == null) return
+        engine.command(Commands.transformCommit())
+    }
+
+    /** Puts the layer back (Cancel). */
+    fun cancelTransform() {
+        if (transform == null) return
+        engine.command(Commands.transformCancel())
+    }
+
+    fun flipTransform(horizontal: Boolean) = editTransform { it.flip(horizontal) }
+    fun resetTransform() = editTransform { it.reset() }
+
+    private fun editTransform(change: (TransformSession) -> Unit) {
+        val t = transform ?: return
+        change(t)
+        sendTransform(t)
+    }
+
+    private fun sendTransform(t: TransformSession) {
+        transformVersion++
+        engine.command(Commands.transformUpdate(t.matrix.toList()))
+    }
+
+    /** A drag on the canvas in the Move & transform tool (screen px of the canvas view). */
+    fun transformPointer(phase: pesto.canvas.PickPhase, x: Float, y: Float) {
+        val t = transform ?: return
+        if (phase == pesto.canvas.PickPhase.End) return t.up()
+        val (cx, cy) = view.screenToCanvas(x, y)
+        when (phase) {
+            pesto.canvas.PickPhase.Start -> t.down(cx, cy, TRANSFORM_HANDLE_SCREEN_PX / view.zoom)
+            else -> if (t.move(cx, cy)) sendTransform(t)
+        }
+    }
+
     // ---- Motion -----------------------------------------------------------------------------
 
     /** Opens/closes Fresco's Motion bar (creates Frame 1 from the layers the first time). */
@@ -605,6 +690,9 @@ class EditorState(
 }
 
 const val MAX_RECENT_COLORS = 18
+
+/** Transform handles grab within this many screen px. */
+const val TRANSFORM_HANDLE_SCREEN_PX = 28f
 
 /** Frame thumbnail size requested for the Motion strip, px. */
 const val FRAME_THUMB_PX = 124
