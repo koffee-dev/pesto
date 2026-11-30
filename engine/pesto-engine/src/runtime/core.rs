@@ -1,7 +1,9 @@
 //! The engine state machine: handles one command at a time on the render thread. `Engine` wraps it
 //! in a thread; replay and tests drive it directly.
 
-use super::commands::{BrushSummary, Command, EngineConfig, Event, LayerCommand, LayerInfo, MotionCommand, MotionInfo};
+use super::commands::{BrushSummary, Command, EngineConfig, Event, LayerCommand, LayerInfo, MotionCommand, MotionInfo, TransformCommand};
+use crate::gpu::transform::{SourceImage, TransformPipeline};
+use glam::Affine2;
 use crate::brush::library::Library;
 use crate::brush::{BrushPreset, DabBlend, DabParams, DynamicsEval, StrokeParams, TipShape};
 use crate::doc::file::{self, FileError};
@@ -80,6 +82,17 @@ struct ActiveVector {
     emitted: usize,
 }
 
+/// A Move & transform in progress on one layer.
+struct ActiveTransform {
+    layer: LayerId,
+    /// Per transformed grid (the layer's pixels, and its mask under the mask id): the original
+    /// tiles (put back on cancel, kept for undo on commit) and the same pixels as one texture.
+    sources: Vec<(LayerId, TileGrid, Option<SourceImage>)>,
+    /// Vector layers: the strokes before the transform (their curves are transformed on commit).
+    strokes: Option<Vec<VectorStroke>>,
+    matrix: Affine2,
+}
+
 struct DocState {
     doc: Document,
     path: PathBuf,
@@ -119,6 +132,9 @@ pub struct Core {
     fixed_pressure: f32,
     stroke: Option<ActiveStroke>,
     vector: Option<ActiveVector>,
+    transform: Option<ActiveTransform>,
+    /// Created on the first Move & transform.
+    transform_pipeline: Option<TransformPipeline>,
     rejected: bool,
     next_seed: u64,
     view: ViewTransform,
@@ -164,6 +180,8 @@ impl Core {
             fixed_pressure: 1.0,
             stroke: None,
             vector: None,
+            transform: None,
+            transform_pipeline: None,
             rejected: false,
             next_seed: 1,
             view: ViewTransform::default(),
@@ -370,6 +388,7 @@ impl Core {
             }
             Command::RequestFrame { vsync_ns } => self.frame(vsync_ns),
             Command::Motion(mc) => self.motion_command(mc),
+            Command::Transform(tc) => self.transform_command(tc),
         }
     }
 
@@ -1532,6 +1551,9 @@ impl Core {
     /// Pen-up (or forced end): finishes the stroke, merges it into its layer, records undo and
     /// journal entries.
     fn commit_stroke(&mut self) {
+        // Anything that would commit a stroke (layer edits, undo, saving, a new stroke) also applies
+        // a transform in progress first.
+        self.commit_transform();
         let Some(mut s) = self.stroke.take() else { return };
         let mut dabs = Vec::new();
         for p in s.builder.finish() {
@@ -1693,6 +1715,158 @@ impl Core {
                 l.pixels = Some(grid);
             }
         }
+    }
+
+    // ---- move & transform ------------------------------------------------------------------
+
+    fn transform_command(&mut self, tc: TransformCommand) {
+        match tc {
+            TransformCommand::Begin => self.begin_transform(),
+            TransformCommand::Update { matrix: [a, b, c, d, e, f] } => {
+                let m = Affine2::from_cols_array(&[a, d, b, e, c, f]);
+                if m.is_finite() {
+                    self.update_transform(m);
+                }
+            }
+            TransformCommand::Commit => self.commit_transform(),
+            TransformCommand::Cancel => self.cancel_transform(),
+        }
+    }
+
+    fn begin_transform(&mut self) {
+        self.commit_stroke(); // also commits a transform already in progress
+        self.commit_vector();
+        let Some(d) = &mut self.doc else { return };
+        let layer = d.doc.active;
+        match d.doc.can_draw(layer) {
+            Ok(LayerKind::Pixel) | Ok(LayerKind::Vector) => {}
+            Ok(_) | Err(crate::doc::PaintBlock::NotPixel) => {
+                self.events.push(Event::Error("Select a layer to transform".into()));
+                return self.events.push(Event::Transform { active: false, bounds: [0.0; 4] });
+            }
+            Err(reason) => {
+                self.events.push(Event::StrokeRejected { reason });
+                return self.events.push(Event::Transform { active: false, bounds: [0.0; 4] });
+            }
+        }
+        let bounds = d.doc.grid(layer).and_then(|g| content_bounds(&self.gpu, g));
+        let Some(bounds) = bounds else {
+            self.events.push(Event::Error("This layer is empty".into()));
+            return self.events.push(Event::Transform { active: false, bounds: [0.0; 4] });
+        };
+        let pipeline = self.transform_pipeline.get_or_insert_with(|| TransformPipeline::new(&self.gpu, LAYER_FORMAT));
+        let mut sources = Vec::new();
+        let has_mask = d.doc.layer(layer).is_some_and(|l| l.mask.is_some());
+        let ids: Vec<LayerId> = if has_mask { vec![layer, layer.mask()] } else { vec![layer] };
+        for id in ids {
+            let Some(grid) = d.doc.grid_mut(id) else { continue };
+            let size = grid.canvas();
+            let original = std::mem::replace(grid, TileGrid::new(LAYER_FORMAT, size));
+            let image = SourceImage::from_grid(&self.gpu, &original);
+            if let Some(img) = &image {
+                pipeline.render(&self.gpu, img, Affine2::IDENTITY, grid);
+            }
+            sources.push((id, original, image));
+        }
+        let strokes = d.doc.layer(layer).and_then(|l| l.vector.clone());
+        self.transform = Some(ActiveTransform { layer, sources, strokes, matrix: Affine2::IDENTITY });
+        d.compositor.invalidate_all();
+        let r = bounds;
+        self.events.push(Event::Transform { active: true, bounds: [r.min.x as f32, r.min.y as f32, r.max.x as f32, r.max.y as f32] });
+    }
+
+    fn update_transform(&mut self, m: Affine2) {
+        let (Some(t), Some(d), Some(pipeline)) = (&mut self.transform, &mut self.doc, &self.transform_pipeline) else { return };
+        t.matrix = m;
+        let mut dirty: Vec<TileKey> = Vec::new();
+        for (id, _, image) in &t.sources {
+            let Some(grid) = d.doc.grid_mut(*id) else { continue };
+            dirty.extend(grid.keys().copied());
+            if let Some(img) = image {
+                dirty.extend(pipeline.render(&self.gpu, img, m, grid));
+            } else {
+                grid.clear();
+            }
+        }
+        d.compositor.invalidate_active(dirty);
+    }
+
+    /// Applies the transform in progress as one undo step (an untouched transform just ends).
+    fn commit_transform(&mut self) {
+        let Some(t) = self.transform.take() else { return };
+        let identity = t.matrix.abs_diff_eq(Affine2::IDENTITY, 1e-4);
+        if identity {
+            self.restore_transform_sources(t);
+            self.events.push(Event::Transform { active: false, bounds: [0.0; 4] });
+            return;
+        }
+        let Some(d) = &mut self.doc else { return };
+        let mut records = Vec::new();
+        let mut tiles: Vec<(LayerId, TileKey)> = Vec::new();
+        for (id, original, _) in t.sources {
+            if let Some(grid) = d.doc.grid(id) {
+                tiles.extend(grid.keys().map(|k| (id, *k)));
+            }
+            tiles.extend(original.keys().map(|k| (id, *k)));
+            records.push(UndoRecord::Grid { id, grid: original });
+        }
+        let mut vector_edits = Vec::new();
+        if let Some(old) = t.strokes {
+            // Vector layers transform their curves (and re-render crisp) instead of the raster.
+            let m = t.matrix;
+            let scale = m.matrix2.determinant().abs().sqrt();
+            let moved: Vec<VectorStroke> = old
+                .iter()
+                .map(|s| {
+                    let mut s = s.clone();
+                    for p in &mut s.points {
+                        let q = m.transform_point2(glam::Vec2::new(p.x, p.y));
+                        p.x = q.x;
+                        p.y = q.y;
+                    }
+                    s.size_px *= scale;
+                    s
+                })
+                .collect();
+            if let Some(l) = d.doc.layer_mut(t.layer) {
+                l.vector = Some(moved.clone());
+            }
+            records.push(UndoRecord::Vector { id: t.layer, strokes: Some(old) });
+            vector_edits.push((t.layer, VectorEdit::Replace(Some(moved))));
+        }
+        tiles.sort_by_key(|(id, k)| (id.0, *k));
+        tiles.dedup();
+        d.undo.push(UndoRecord::Group(records));
+        if !vector_edits.is_empty() {
+            self.rasterize_vector(t.layer);
+            if let Some(grid) = self.doc.as_ref().and_then(|d| d.doc.grid(t.layer)) {
+                tiles.extend(grid.keys().map(|k| (t.layer, *k)));
+                tiles.sort_by_key(|(id, k)| (id.0, *k));
+                tiles.dedup();
+            }
+        }
+        if let Some(d) = &mut self.doc {
+            d.compositor.invalidate_all();
+        }
+        self.journal_with_vectors(ActionKind::LayerProps, &tiles, vector_edits);
+        self.events.push(Event::Transform { active: false, bounds: [0.0; 4] });
+        self.emit_undo_state();
+    }
+
+    fn cancel_transform(&mut self) {
+        let Some(t) = self.transform.take() else { return };
+        self.restore_transform_sources(t);
+        self.events.push(Event::Transform { active: false, bounds: [0.0; 4] });
+    }
+
+    fn restore_transform_sources(&mut self, t: ActiveTransform) {
+        let Some(d) = &mut self.doc else { return };
+        for (id, original, _) in t.sources {
+            if let Some(grid) = d.doc.grid_mut(id) {
+                *grid = original;
+            }
+        }
+        d.compositor.invalidate_all();
     }
 
     // ---- motion --------------------------------------------------------------------------
@@ -2226,6 +2400,25 @@ struct ClipLayer {
 }
 
 /// Deletes `ids` (groups with their contents) as one undo step; at least one pixel layer remains.
+/// Tight bounds of the non-transparent pixels in `grid` (one readback, once per transform).
+fn content_bounds(gpu: &GpuContext, grid: &TileGrid) -> Option<IRect> {
+    let keys: Vec<TileKey> = grid.keys().copied().collect();
+    let data = grid.read_tiles(gpu, &keys);
+    let t = crate::gpu::TILE as i32;
+    let (mut lo, mut hi) = (IVec2::splat(i32::MAX), IVec2::splat(i32::MIN));
+    for (k, bytes) in keys.iter().zip(data) {
+        let Some(bytes) = bytes else { continue };
+        for (i, px) in bytes.chunks_exact(4).enumerate() {
+            if px[3] != 0 {
+                let p = k.origin() + IVec2::new(i as i32 % t, i as i32 / t);
+                lo = lo.min(p);
+                hi = hi.max(p + IVec2::ONE);
+            }
+        }
+    }
+    (lo.x < hi.x).then_some(IRect { min: lo, max: hi })
+}
+
 /// Turns a vector layer whose pixels were just baked (merge, apply mask) into a pixel layer: its
 /// raster cache becomes the pixels and its strokes go, so a later re-render from the strokes cannot
 /// wipe the baked pixels (undo brings them back). Returns the undo record (none for other layers).

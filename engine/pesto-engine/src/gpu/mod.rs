@@ -5,6 +5,7 @@ pub mod dab_pipeline;
 pub mod merge_pipeline;
 pub mod readback;
 pub mod tiles;
+pub mod transform;
 pub mod util;
 pub mod view;
 

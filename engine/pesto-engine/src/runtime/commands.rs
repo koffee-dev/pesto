@@ -90,6 +90,20 @@ pub enum MotionCommand {
     RequestFrameThumbnail { index: usize, max: u32 },
 }
 
+/// Move & transform of the active layer (its pixels and mask, or a vector layer's strokes).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum TransformCommand {
+    /// Starts transforming the active layer; answered with [`Event::Transform`].
+    Begin,
+    /// The whole transform so far, `[a, b, c, d, e, f]` in canvas px: `x' = a·x + b·y + c`,
+    /// `y' = d·x + e·y + f`. The live preview shows it at once.
+    Update { matrix: [f32; 6] },
+    /// Applies the transform as one undo step.
+    Commit,
+    /// Puts the layer back as it was.
+    Cancel,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Command {
     Stroke { phase: StrokePhase, tool: ToolKind, samples: Vec<InputSample>, predicted: Vec<InputSample> },
@@ -155,6 +169,8 @@ pub enum Command {
     RequestFrame { vsync_ns: i64 },
     /// Basic Motion: frames, onion skin, playback.
     Motion(MotionCommand),
+    /// Move & transform.
+    Transform(TransformCommand),
 }
 
 /// A brush as the brush panel lists it.
@@ -222,6 +238,9 @@ pub enum Event {
     Error(String),
     /// Motion state changed (or was requested).
     Motion(MotionInfo),
+    /// Move & transform started (`active`, with the layer's content bounds `[x0, y0, x1, y1]` in
+    /// canvas px before transforming) or ended (`active = false`: committed, cancelled or refused).
+    Transform { active: bool, bounds: [f32; 4] },
 }
 
 /// Engine start-up configuration.

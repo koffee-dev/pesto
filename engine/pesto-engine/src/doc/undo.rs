@@ -47,6 +47,8 @@ pub enum UndoRecord {
     /// A frame's layers attached (`layers: None`) or detached (`layers: Some`); adding or deleting
     /// a frame is one step because the whole frame (group and contents) comes and goes together.
     Frame { id: LayerId, index: usize, layers: Option<Vec<Layer>> },
+    /// A whole tile grid (layer pixels, or a mask for mask ids) to swap back in (Move & transform).
+    Grid { id: LayerId, grid: TileGrid },
     /// Several records undone and redone as one step (applied last to first).
     Group(Vec<UndoRecord>),
 }
@@ -93,6 +95,7 @@ impl UndoRecord {
             UndoRecord::Group(records) => records.iter().map(UndoRecord::bytes).sum(),
             UndoRecord::Mask { mask: Some(m), .. } => m.tile_count() * TILE_BYTES,
             UndoRecord::Frame { layers: Some(layers), .. } => layers.iter().map(layer_bytes).sum(),
+            UndoRecord::Grid { grid, .. } => grid.tile_count() * TILE_BYTES,
             _ => 0,
         }
     }
@@ -228,6 +231,16 @@ impl UndoRecord {
                     Err(_) => (UndoRecord::Frame { id, index, layers: None }, Changed::default()),
                 },
             },
+            UndoRecord::Grid { id, mut grid } => {
+                let Some(current) = doc.grid_mut(id) else {
+                    return (UndoRecord::Grid { id, grid }, Changed::default());
+                };
+                std::mem::swap(current, &mut grid);
+                let mut tiles: Vec<(LayerId, TileKey)> = current.keys().chain(grid.keys()).map(|k| (id, *k)).collect();
+                tiles.sort_by_key(|(_, k)| *k);
+                tiles.dedup();
+                (UndoRecord::Grid { id, grid }, Changed { layers: vec![id], tiles, structure: false, vectors: vec![] })
+            }
             UndoRecord::Group(records) => {
                 let mut inverses = Vec::with_capacity(records.len());
                 let mut changed = Changed::default();
