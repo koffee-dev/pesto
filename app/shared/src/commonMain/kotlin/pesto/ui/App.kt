@@ -55,8 +55,8 @@ class AppModel(val engine: EngineApi, store: SettingsStore = MemorySettingsStore
             state.zoomPercent = (it.zoom * 100f).roundToInt()
             state.view = it
         }
-        transformMode = { state.transformMode }
-        onTransform = state::transformPointer
+        toolDragMode = { state.transformMode || state.selectionMode }
+        onToolDrag = state::toolPointer
         onHover = { x, y -> state.hover = if (x != null && y != null) x to y else null }
         onRotationSnap = Haptics::tick
         pickMode = { state.pickMode }

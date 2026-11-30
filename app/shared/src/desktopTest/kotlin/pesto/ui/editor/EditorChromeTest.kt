@@ -125,6 +125,26 @@ class EditorChromeTest {
         assertTrue(engine.commands.last().contains("Commit"))
     }
 
+    @Test fun selectionShowsAntsAndTheActionBar() = chrome {
+        onNodeWithContentDescription("Selection tools").performClick()
+        waitForIdle()
+        assertEquals(FrescoTool.Selection, state.frescoTool)
+        onNodeWithContentDescription("Rectangle").performClick()
+        onNodeWithTag("selection-bar").assertDoesNotExist()
+        state.onEvent(EngineEvent.Selection(true, listOf(listOf(10f to 10f, 90f to 10f, 90f to 90f, 10f to 90f, 10f to 10f))))
+        waitForIdle()
+        onNodeWithTag("selection-overlay").assertExists()
+        onNodeWithContentDescription("Cut to new layer").performClick()
+        waitForIdle()
+        assertTrue(engine.commands.last().contains("Cut"), engine.commands.last())
+        onNodeWithContentDescription("Deselect").performClick()
+        waitForIdle()
+        assertTrue(engine.commands.last().contains("Deselect"))
+        state.onEvent(EngineEvent.Selection(false, emptyList()))
+        waitForIdle()
+        onNodeWithTag("selection-bar").assertDoesNotExist()
+    }
+
     @Test fun undoDisabledWithoutHistory() = chrome {
         onNodeWithContentDescription("Undo").assertIsNotEnabled()
         state.onEvent(EngineEvent.UndoState(canUndo = true, canRedo = false))

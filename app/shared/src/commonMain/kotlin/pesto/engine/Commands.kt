@@ -169,6 +169,17 @@ object Commands {
         put("Update", buildJsonObject { putJsonArray("matrix") { m.forEach { add(it) } } })
     })
 
+    private fun selection(body: JsonElement) = tagged("Selection", body)
+    /** A closed shape in canvas px; `mode` is Replace, Add or Subtract. */
+    fun selectPolygon(points: List<Pair<Float, Float>>, mode: String) = selection(buildJsonObject {
+        put("Polygon", buildJsonObject {
+            putJsonArray("points") { points.forEach { (x, y) -> add(buildJsonArray { add(x); add(y) }) } }
+            put("mode", mode)
+        })
+    })
+    /** All, Deselect, Invert, Clear, Fill, Copy, Cut or Mask. */
+    fun selectionAction(name: String) = selection(JsonPrimitive(name))
+
     private fun motion(body: JsonElement) = tagged("Motion", body)
     fun motionEnable() = motion(JsonPrimitive("Enable"))
     fun motionDisable() = motion(JsonPrimitive("Disable"))

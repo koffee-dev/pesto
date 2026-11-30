@@ -177,6 +177,20 @@ class EditorState(
     /** Bumped on every transform change (the session's matrix is not snapshot state). */
     var transformVersion by mutableStateOf(0)
         private set
+    /** Selection tool: the shape strokes draw, how it combines, and the shape in progress. */
+    var selectionKind by mutableStateOf(SelectionKind.Lasso)
+    var selectionCombine by mutableStateOf(SelectionCombine.Replace)
+    var selectionDraft by mutableStateOf<SelectionDraft?>(null)
+        private set
+    /** Bumped while a selection shape is drawn (the draft's points are not snapshot state). */
+    var selectionDraftVersion by mutableStateOf(0)
+        private set
+    /** The selection's outline for the marching ants (empty = nothing selected). */
+    var selectionOutline by mutableStateOf<List<List<Pair<Float, Float>>>>(emptyList())
+        private set
+    val hasSelection: Boolean get() = selectionOutline.isNotEmpty()
+    val selectionMode: Boolean get() = frescoTool == FrescoTool.Selection
+    private var lastToolPoint: Pair<Float, Float>? = null
     /** The Move & transform tool is selected: strokes drive the transform box. */
     val transformMode: Boolean get() = frescoTool == FrescoTool.MoveTransform
     /** Layer the last Begin was refused for (empty or a group); not retried until it changes. */
@@ -210,6 +224,7 @@ class EditorState(
                 if (brushes.none { it.id == eraserId }) eraserId = brushes.firstOrNull(::isEraser)?.id ?: brushId
                 sendBrush()
             }
+            is EngineEvent.Selection -> selectionOutline = if (e.active) e.outline else emptyList()
             is EngineEvent.Transform -> {
                 val wasActive = transform != null
                 transformPending = false
@@ -343,6 +358,7 @@ class EditorState(
     fun selectFrescoTool(t: FrescoTool): Boolean {
         if (!t.built) return false
         if (transformMode && t != FrescoTool.MoveTransform && t != FrescoTool.Color) commitTransform()
+        if (t != FrescoTool.Selection) cancelSelectionDraft()
         when (t) {
             FrescoTool.MoveTransform -> {
                 frescoTool = t
@@ -598,6 +614,58 @@ class EditorState(
 
     fun requestThumbnails(max: Int) = layers.forEach { engine.command(Commands.requestThumbnail(it.id, max)) }
 
+    // ---- Selection ---------------------------------------------------------------------------
+
+    /** Touch Shortcut held: add (inner) or subtract (outer ring) instead of the strip's choice. */
+    private val effectiveCombine: SelectionCombine
+        get() = when (shortcutAction(FrescoTool.Selection, shortcut.mode)) {
+            ShortcutAction.AddToSelection -> SelectionCombine.Add
+            ShortcutAction.SubtractFromSelection -> SelectionCombine.Subtract
+            else -> selectionCombine
+        }
+
+    fun selectionAction(name: String) = engine.command(Commands.selectionAction(name))
+    fun selectAll() = selectionAction("All")
+    fun deselect() = selectionAction("Deselect")
+    fun invertSelection() = selectionAction("Invert")
+
+    /** Pen/finger drags in the Move & transform or Selection tool (screen px of the canvas view). */
+    fun toolPointer(phase: pesto.canvas.PickPhase, x: Float, y: Float) {
+        if (transformMode) return transformPointer(phase, x, y)
+        if (!selectionMode) return
+        val p = if (x.isNaN() || y.isNaN()) lastToolPoint else view.screenToCanvas(x, y)
+        if (p == null) return
+        lastToolPoint = p
+        when (phase) {
+            pesto.canvas.PickPhase.Start -> {
+                val draft = selectionDraft?.takeIf { it.kind == SelectionKind.Polygon && selectionKind == SelectionKind.Polygon }
+                    ?: SelectionDraft(selectionKind)
+                draft.start(p.first, p.second)
+                selectionDraft = draft
+            }
+            pesto.canvas.PickPhase.Move -> selectionDraft?.move(p.first, p.second)
+            pesto.canvas.PickPhase.End -> {
+                val draft = selectionDraft ?: return
+                val shape = draft.end(p.first, p.second, POLYGON_CLOSE_SCREEN_PX / view.zoom)
+                if (shape != null) {
+                    engine.command(Commands.selectPolygon(shape, effectiveCombine.engine))
+                    selectionDraft = null
+                } else if (draft.kind != SelectionKind.Polygon) {
+                    // Too small to select anything: a tap deselects (Fresco), unless adding/subtracting.
+                    if (effectiveCombine == SelectionCombine.Replace && hasSelection) deselect()
+                    selectionDraft = null
+                }
+            }
+        }
+        selectionDraftVersion++
+    }
+
+    /** Drops an unfinished polygon (switching shape or tool). */
+    fun cancelSelectionDraft() {
+        selectionDraft = null
+        selectionDraftVersion++
+    }
+
     // ---- Move & transform --------------------------------------------------------------------
 
     fun beginTransform() {
@@ -690,6 +758,9 @@ class EditorState(
 }
 
 const val MAX_RECENT_COLORS = 18
+
+/** A polygon closes when a tap lands this close (screen px) to its first corner. */
+const val POLYGON_CLOSE_SCREEN_PX = 24f
 
 /** Transform handles grab within this many screen px. */
 const val TRANSFORM_HANDLE_SCREEN_PX = 28f

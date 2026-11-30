@@ -278,6 +278,20 @@ object FrescoIcons {
         fill("M3.4 3.4V8.4H8.4Z")
     }
     val Check = icon("Check") { stroke("M4 10.5L8 14.5L16 5.5", 1.8f) }
+    val SelectRectangle = icon("SelectRectangle") { stroke("M3.5 5H6M8.5 5H11.5M14 5H16.5V7.5M16.5 10V12.5M16.5 15H14M11.5 15H8.5M6 15H3.5V12.5M3.5 10V7.5", 1.4f) }
+    val SelectEllipse = icon("SelectEllipse") { stroke(dashedEllipse(10f, 10f, 7f, 5.2f, 10, 0.0, 2 * PI), 1.4f) }
+    val SelectPolygon = icon("SelectPolygon") {
+        stroke("M10 3L17 8.5L14.3 16.5H5.7L3 8.5Z", 1.3f)
+        fill(circle(10f, 3f, 1.4f))
+    }
+    val SelectAll = icon("SelectAll") {
+        stroke("M3 3H6M8.5 3H11.5M14 3H17V6M17 8.5V11.5M17 14V17H14M11.5 17H8.5M6 17H3V14M3 11.5V8.5M3 6V3", 1.3f)
+        fill("M6.5 6.5H13.5V13.5H6.5Z")
+    }
+    val InvertSelection = icon("InvertSelection") {
+        stroke("M3 3H17V17H3Z", 1.3f)
+        fill("M3 3H10V17H3Z")
+    }
     val FlipHorizontal = icon("FlipHorizontal") {
         stroke("M10 2.5V4.5M10 7V9M10 11.5V13.5M10 16V17.5", 1.4f)
         fill("M8 5L8 15L2.5 15Z")

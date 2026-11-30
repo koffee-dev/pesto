@@ -1,6 +1,7 @@
 package pesto.ui.editor
 
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -48,7 +49,7 @@ fun OptionsStrip(state: EditorState, ui: UiState) {
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             val tool = state.frescoTool
-            if (tool != FrescoTool.Eraser && tool != FrescoTool.MoveTransform) {
+            if (tool != FrescoTool.Eraser && tool != FrescoTool.MoveTransform && tool != FrescoTool.Selection) {
                 ColorChip(state.color, 30.dp, Modifier.anchor("color"), "Brush color") {
                     ui.toggle(Popover.Color, anchors["color"] ?: Rect.Zero)
                 }
@@ -77,6 +78,29 @@ fun OptionsStrip(state: EditorState, ui: UiState) {
                     IconButton(FrescoIcons.BrushSettings, "Brush settings", { ui.close(); ui.brushSettingsOpen = !ui.brushSettingsOpen },
                         selected = ui.brushSettingsOpen, size = 32.dp)
                 }
+            }
+            if (tool == FrescoTool.Selection) {
+                // Shape, then how it combines (the Touch Shortcut overrides this while held).
+                for (k in pesto.state.SelectionKind.entries) {
+                    val icon = when (k) {
+                        pesto.state.SelectionKind.Lasso -> FrescoIcons.Lasso
+                        pesto.state.SelectionKind.Rectangle -> FrescoIcons.SelectRectangle
+                        pesto.state.SelectionKind.Ellipse -> FrescoIcons.SelectEllipse
+                        pesto.state.SelectionKind.Polygon -> FrescoIcons.SelectPolygon
+                    }
+                    IconButton(icon, k.label, { state.cancelSelectionDraft(); state.selectionKind = k }, selected = state.selectionKind == k, size = 32.dp)
+                }
+                Box(Modifier.width(24.dp).height(1.dp).background(Color(0xFF4A4A4A)))
+                for (c in pesto.state.SelectionCombine.entries) {
+                    val (icon, label) = when (c) {
+                        pesto.state.SelectionCombine.Replace -> FrescoIcons.SelectRectangle to "New selection"
+                        pesto.state.SelectionCombine.Add -> FrescoIcons.Plus to "Add to selection"
+                        pesto.state.SelectionCombine.Subtract -> FrescoIcons.Minus to "Subtract from selection"
+                    }
+                    IconButton(icon, label, { state.selectionCombine = c }, selected = state.selectionCombine == c, size = 32.dp)
+                }
+                Box(Modifier.width(24.dp).height(1.dp).background(Color(0xFF4A4A4A)))
+                IconButton(FrescoIcons.SelectAll, "Select all", { state.selectAll() }, size = 32.dp)
             }
         }
     }
