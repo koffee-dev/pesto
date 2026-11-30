@@ -68,6 +68,11 @@ class AppModel(val engine: EngineApi, store: SettingsStore = MemorySettingsStore
         when (e) {
             is EngineEvent.DocumentOpened -> controller.setDocumentSize(e.width, e.height) // fits, which redraws
             is EngineEvent.UndoState, is EngineEvent.LayersChanged, is EngineEvent.Recovered -> controller.onNeedsFrame()
+            // Playback, frame switches and onion-skin settings all change the picture.
+            is EngineEvent.Motion -> {
+                controller.animating = e.info.playing
+                controller.onNeedsFrame()
+            }
             else -> {}
         }
     }

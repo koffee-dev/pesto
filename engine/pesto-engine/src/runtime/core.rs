@@ -967,6 +967,7 @@ impl Core {
                 if old_mask.is_some() {
                     records.push(UndoRecord::Mask { id: target, mask: old_mask });
                 }
+                records.extend(bake_to_pixels(&mut d.doc, target, &mut vector_edits));
                 for id in picked[1..].iter().rev() {
                     if let Ok((index, layer)) = d.doc.delete_layer(*id) {
                         records.push(UndoRecord::DeleteLayer { index, layer: Some(layer) });
@@ -1119,10 +1120,9 @@ impl Core {
                     Err(e) => return self.error(e),
                 };
                 d.doc.active = lower_id;
-                d.undo.push(UndoRecord::Group(vec![
-                    UndoRecord::Pixels { layer: lower_id, tiles: before },
-                    UndoRecord::DeleteLayer { index, layer: Some(removed) },
-                ]));
+                let mut records = vec![UndoRecord::Pixels { layer: lower_id, tiles: before }, UndoRecord::DeleteLayer { index, layer: Some(removed) }];
+                records.extend(bake_to_pixels(&mut d.doc, lower_id, &mut vector_edits));
+                d.undo.push(UndoRecord::Group(records));
                 tiles = up_keys.into_iter().map(|k| (lower_id, k)).collect();
                 ActionKind::LayerMerge
             }
@@ -1175,6 +1175,8 @@ impl Core {
                 ActionKind::LayerMove
             }
             LayerCommand::MoveInto { id, group, index } => {
+                // With Motion, the strip's top level is the current frame group.
+                let group = group.or(d.doc.current_frame());
                 let before = d.doc.arrangement();
                 if let Err(e) = d.doc.move_into(id, group, index) {
                     return self.error(e);
@@ -1252,7 +1254,9 @@ impl Core {
                 if d.doc.active == id {
                     d.doc.edit_target = EditTarget::Pixels;
                 }
-                d.undo.push(UndoRecord::Group(vec![UndoRecord::Pixels { layer: id, tiles: before }, UndoRecord::Mask { id, mask }]));
+                let mut records = vec![UndoRecord::Pixels { layer: id, tiles: before }, UndoRecord::Mask { id, mask }];
+                records.extend(bake_to_pixels(&mut d.doc, id, &mut vector_edits));
+                d.undo.push(UndoRecord::Group(records));
                 tiles = keys.into_iter().map(|k| (id, k)).collect();
                 ActionKind::LayerProps
             }
@@ -1323,8 +1327,7 @@ impl Core {
         match phase {
             StrokePhase::Down => {
                 if self.playing {
-                    self.playing = false;
-                    self.emit_motion();
+                    self.stop_playback();
                 }
                 self.commit_stroke();
                 self.commit_vector();
@@ -1702,10 +1705,9 @@ impl Core {
                 if let Some(m) = self.doc.as_mut().and_then(|d| d.doc.motion.as_mut()) {
                     m.enabled = false;
                 }
-                self.playing = false;
+                self.stop_playback();
                 self.invalidate_composite();
                 self.journal(ActionKind::LayerProps, &[]);
-                self.emit_motion();
             }
             MotionCommand::AddFrame => self.add_frame(),
             MotionCommand::DuplicateFrame => self.duplicate_frame(),
@@ -1714,16 +1716,22 @@ impl Core {
             MotionCommand::MoveFrame { from, to } => self.move_frame(from, to),
             MotionCommand::Play => {
                 if self.doc.as_ref().is_some_and(|d| d.doc.motion.as_ref().is_some_and(|m| m.enabled)) {
+                    // Once from the last frame starts over.
+                    let restart = self.doc.as_ref().and_then(|d| d.doc.motion.as_ref()).is_some_and(|m| m.playback == Playback::Once && m.current + 1 >= m.frames.len());
+                    if restart {
+                        if let Some(d) = &mut self.doc {
+                            if d.doc.select_frame(0).is_ok() {
+                                d.compositor.invalidate_all();
+                            }
+                        }
+                    }
                     self.playing = true;
                     self.frame_started = Instant::now();
                     self.bounce_dir = 1;
                     self.emit_motion();
                 }
             }
-            MotionCommand::Pause => {
-                self.playing = false;
-                self.emit_motion();
-            }
+            MotionCommand::Pause => self.stop_playback(),
             MotionCommand::SetSettings { fps, playback, onion_skin, onion_frames, onion_opacity, timeline } => {
                 let changed = {
                     let Some(d) = &mut self.doc else { return };
@@ -2052,9 +2060,7 @@ impl Core {
             Playback::Loop => next = next.rem_euclid(n),
             Playback::Once => {
                 if next >= n {
-                    self.playing = false;
-                    self.emit_motion();
-                    return;
+                    return self.stop_playback();
                 }
                 if next < 0 {
                     next = 0;
@@ -2079,7 +2085,18 @@ impl Core {
                 d.compositor.invalidate_all();
             }
         }
-        self.emit_layers();
+        // The layer list is sent once playback stops (sending it every played frame makes the UI
+        // rebuild the strip and re-request thumbnails at the frame rate).
+        self.emit_motion();
+    }
+
+    /// Stops playback and sends the layer list of the frame it stopped on.
+    fn stop_playback(&mut self) {
+        let was = self.playing;
+        self.playing = false;
+        if was {
+            self.emit_layers();
+        }
         self.emit_motion();
     }
 
@@ -2209,6 +2226,20 @@ struct ClipLayer {
 }
 
 /// Deletes `ids` (groups with their contents) as one undo step; at least one pixel layer remains.
+/// Turns a vector layer whose pixels were just baked (merge, apply mask) into a pixel layer: its
+/// raster cache becomes the pixels and its strokes go, so a later re-render from the strokes cannot
+/// wipe the baked pixels (undo brings them back). Returns the undo record (none for other layers).
+fn bake_to_pixels(doc: &mut Document, id: LayerId, vector_edits: &mut Vec<(LayerId, VectorEdit)>) -> Option<UndoRecord> {
+    let l = doc.layer_mut(id)?;
+    if l.kind != LayerKind::Vector {
+        return None;
+    }
+    l.kind = LayerKind::Pixel;
+    let strokes = l.vector.take();
+    vector_edits.push((id, VectorEdit::Replace(None)));
+    Some(UndoRecord::Convert { id, kind: LayerKind::Vector, strokes })
+}
+
 fn delete_layers(d: &mut DocState, ids: &[LayerId]) -> Result<(), crate::doc::DocError> {
     let mut doomed: Vec<LayerId> = Vec::new();
     for id in ids {

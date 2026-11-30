@@ -92,6 +92,22 @@ class EditorChromeTest {
         assertTrue(state.activeBrush?.vector == false, "pixel tool must not keep a vector brush")
     }
 
+    @Test fun pixelAndVectorToolsEachRememberTheirBrush() {
+        state.onEvent(EngineEvent.Brushes(listOf(
+            BrushInfo("pesto.sketch.pencil", "Pencil", "Sketching", 5f, 1f, 1f, 25f),
+            BrushInfo("pesto.ink.pen", "Pen", "Inking", 5f, 1f, 1f, 25f),
+            BrushInfo("pesto.vector.round", "Round", "Vector", 10f, 1f, 1f, 40f, vector = true),
+            BrushInfo("pesto.vector.taper", "Taper", "Vector", 12f, 1f, 1f, 40f, vector = true),
+        )))
+        state.selectBrush("pesto.ink.pen")
+        state.selectFrescoTool(FrescoTool.VectorBrush)
+        state.selectBrush("pesto.vector.taper")
+        state.selectFrescoTool(FrescoTool.PixelBrush)
+        assertEquals("pesto.ink.pen", state.activeBrushId, "back on pixel brushes: the pixel brush used last")
+        state.selectFrescoTool(FrescoTool.VectorBrush)
+        assertEquals("pesto.vector.taper", state.activeBrushId, "back on vector brushes: the vector brush used last")
+    }
+
     @Test fun undoDisabledWithoutHistory() = chrome {
         onNodeWithContentDescription("Undo").assertIsNotEnabled()
         state.onEvent(EngineEvent.UndoState(canUndo = true, canRedo = false))

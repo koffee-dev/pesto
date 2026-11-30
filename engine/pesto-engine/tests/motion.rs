@@ -272,3 +272,38 @@ fn motion_and_frames_survive_save_and_reopen() {
     e2.send(Command::Motion(MotionCommand::SelectFrame { index: 0 }));
     assert_line_at(&ink_rows(&e2, dir.path(), "reopened-other"), 60);
 }
+
+#[test]
+fn drawing_after_switching_frames_lands_in_that_frame() {
+    let dir = tempfile::tempdir().unwrap();
+    let e = start(dir.path());
+    enable(&e);
+    draw_line(&e, 60.0);
+    e.send(Command::Motion(MotionCommand::AddFrame));
+    draw_line(&e, 180.0);
+    e.send(Command::Motion(MotionCommand::SelectFrame { index: 0 }));
+    let m = motion(&e);
+    let (ls, active) = layers(&e);
+    assert!(!m.frames.iter().any(|f| f.0 == active), "a frame group is never the active layer");
+    assert!(ls.iter().any(|l| l.id.0 == active && l.kind != pesto_engine::doc::LayerKind::Group), "the active layer is one of the frame's layers");
+    // Drawing on frame 1 now adds to frame 1 (it used to be rejected: the frame group was active).
+    draw_line(&e, 120.0);
+    let rows = ink_rows(&e, dir.path(), "frame1-again");
+    assert!(rows.iter().any(|r| (*r as i32 - 60).abs() <= 8) && rows.iter().any(|r| (*r as i32 - 120).abs() <= 8), "{rows:?}");
+    assert!(!rows.iter().any(|r| (*r as i32 - 180).abs() <= 8), "frame 2 stays separate: {rows:?}");
+}
+
+#[test]
+fn moving_a_layer_to_the_strip_top_level_keeps_it_in_the_frame() {
+    let dir = tempfile::tempdir().unwrap();
+    let e = start(dir.path());
+    enable(&e);
+    draw_line(&e, 60.0);
+    e.send(Command::Layer(pesto_engine::runtime::LayerCommand::Add));
+    let (ls, active) = layers(&e);
+    assert_eq!(ls.len(), 2);
+    e.send(Command::Layer(pesto_engine::runtime::LayerCommand::MoveInto { id: pesto_engine::doc::LayerId(active), group: None, index: 0 }));
+    let (ls, _) = layers(&e);
+    assert_eq!(ls.len(), 2, "the moved layer is still listed in the current frame");
+    assert_line_at(&ink_rows(&e, dir.path(), "moved"), 60);
+}

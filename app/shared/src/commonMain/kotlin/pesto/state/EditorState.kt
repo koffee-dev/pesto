@@ -115,6 +115,9 @@ class EditorState(
         private set
     var eraserId by mutableStateOf("")
         private set
+    /** The Vector brushes tool remembers its own brush (pixel and vector libraries are separate). */
+    var vectorBrushId by mutableStateOf("")
+        private set
     private val settings = mutableStateMapOf<String, BrushSettings>()
     var color by mutableStateOf(Hsva(0f, 0f, 0f, 1f))
         @JvmName("setColorState") private set
@@ -171,7 +174,11 @@ class EditorState(
     /** Preset being edited in the brush lab. */
     var brushPreset by mutableStateOf<kotlinx.serialization.json.JsonObject?>(null)
 
-    val activeBrushId: String get() = if (tool == Tool.Eraser) eraserId else brushId
+    val activeBrushId: String get() = when {
+        tool == Tool.Eraser -> eraserId
+        frescoTool == FrescoTool.VectorBrush -> vectorBrushId
+        else -> brushId
+    }
 
     val current: BrushSettings
         get() = settings[activeBrushId] ?: brushes.firstOrNull { it.id == activeBrushId }?.defaults() ?: BrushSettings(12f, 1f, 1f, 30f)
@@ -184,7 +191,8 @@ class EditorState(
         when (e) {
             is EngineEvent.Brushes -> {
                 brushes = e.brushes
-                if (brushes.none { it.id == brushId }) brushId = brushes.firstOrNull { !isEraser(it) }?.id ?: ""
+                if (brushes.none { it.id == brushId && !it.vector }) brushId = brushes.firstOrNull { !isEraser(it) && !it.vector }?.id ?: ""
+                if (brushes.none { it.id == vectorBrushId && it.vector }) vectorBrushId = brushes.firstOrNull { it.vector }?.id ?: ""
                 if (brushes.none { it.id == eraserId }) eraserId = brushes.firstOrNull(::isEraser)?.id ?: brushId
                 sendBrush()
             }
@@ -195,14 +203,20 @@ class EditorState(
                 selectedLayers = selectedLayers.filter { id -> e.layers.any { it.id == id } }.toSet()
             }
             is EngineEvent.Motion -> {
-                val framesBefore = motion?.frames
+                val before = motion
                 motion = e.info
-                if (framesBefore != e.info.frames) requestFrameThumbnails()
+                if (before?.frames != e.info.frames) {
+                    requestFrameThumbnails()
+                } else if (before.current != e.info.current && !e.info.playing) {
+                    // The frame just left may have been drawn on since its last thumbnail.
+                    engine.command(Commands.requestFrameThumbnail(before.current, FRAME_THUMB_PX))
+                }
             }
             is EngineEvent.DocumentInfo -> if (e.background.size == 4) {
                 paperColor = hsvaOf(e.background[0], e.background[1], e.background[2], e.background[3])
             }
             is EngineEvent.UndoState -> {
+                if (motionEnabled) frameThumbVersion++
                 canUndo = e.canUndo
                 canRedo = e.canRedo
                 unsaved = unsaved || e.canUndo || e.canRedo
@@ -279,7 +293,7 @@ class EditorState(
 
     fun endStroke() {
         strokeActive = false
-        if (motionEnabled) requestCurrentFrameThumbnail()
+        if (motionEnabled) frameThumbVersion++
     }
 
     fun selectTool(t: Tool) {
@@ -295,20 +309,12 @@ class EditorState(
     fun selectFrescoTool(t: FrescoTool): Boolean {
         if (!t.built) return false
         when (t) {
-            FrescoTool.PixelBrush -> {
-                selectTool(Tool.Brush)
-                // Leaving the vector brush: pixel drawing needs a pixel brush selected.
-                if (brushes.firstOrNull { it.id == brushId }?.vector == true) {
-                    brushes.firstOrNull { !it.vector && !isEraser(it) }?.let { selectBrush(it.id) }
-                }
-            }
+            FrescoTool.PixelBrush -> selectTool(Tool.Brush)
             FrescoTool.VectorBrush -> {
-                selectTool(Tool.Brush)
-                // selectTool() defaults to the Pixel brush tool; the vector tool must stay selected.
+                tool = Tool.Brush
+                // Same brush tool, its own brush slot (the last vector brush used).
                 frescoTool = FrescoTool.VectorBrush
-                if (brushes.firstOrNull { it.id == brushId }?.vector != true) {
-                    brushes.firstOrNull { it.vector }?.let { selectBrush(it.id) }
-                }
+                sendBrush()
             }
             FrescoTool.Eraser -> selectTool(Tool.Eraser)
             FrescoTool.Color -> {}
@@ -334,7 +340,11 @@ class EditorState(
 
     /** Selects a brush for the current tool (an eraser brush while erasing, a paint brush otherwise). */
     fun selectBrush(id: String) {
-        if (tool == Tool.Eraser) eraserId = id else brushId = id
+        when {
+            tool == Tool.Eraser -> eraserId = id
+            frescoTool == FrescoTool.VectorBrush -> vectorBrushId = id
+            else -> brushId = id
+        }
         recentBrushes = (listOf(id) + recentBrushes.filter { it != id }).take(MAX_RECENT_BRUSHES)
         store.putList(KEY_RECENTS, recentBrushes)
         sendBrush()
@@ -573,26 +583,34 @@ class EditorState(
     ) = engine.command(Commands.motionSettings(fps, playback, onionSkin, onionFrames, onionOpacity))
 
     /** Frame thumbnails for the timeline strip (they change when the frame list changes). */
-    fun requestFrameThumbnails(max: Int = 124) {
+    fun requestFrameThumbnails(max: Int = FRAME_THUMB_PX) {
         val m = motion ?: return
         m.frames.forEachIndexed { i, _ -> engine.command(Commands.requestFrameThumbnail(i, max)) }
     }
 
-    /** Refreshes the current frame's thumbnail (after a stroke or a frame switch). */
-    private var lastFrameThumbMs = -1000L
+    /**
+     * Bumped when the current frame's artwork may have changed (pen-up, undo/redo). The Motion bar
+     * refreshes that thumbnail once drawing has paused: rendering one composites the whole canvas,
+     * so it stays off the pen-up path, and the last change is never dropped.
+     */
+    var frameThumbVersion by mutableStateOf(0)
+        private set
+
+    /** Refreshes the current frame's thumbnail. */
     fun requestCurrentFrameThumbnail() {
         val m = motion ?: return
-        if (m.frames.isEmpty()) return
-        // Rendering a frame thumbnail composites the whole canvas; keep it off the pen-up path
-        // unless it has been a moment since the last one (drawing latency comes first).
-        val now = clockMs()
-        if (now - lastFrameThumbMs < 750) return
-        lastFrameThumbMs = now
-        engine.command(Commands.requestFrameThumbnail(m.current, 124))
+        if (m.frames.isEmpty() || m.playing) return
+        engine.command(Commands.requestFrameThumbnail(m.current, FRAME_THUMB_PX))
     }
 }
 
 const val MAX_RECENT_COLORS = 18
+
+/** Frame thumbnail size requested for the Motion strip, px. */
+const val FRAME_THUMB_PX = 124
+
+/** Quiet time after the last change before the current frame's thumbnail is re-rendered, ms. */
+const val FRAME_THUMB_DELAY_MS = 750L
 const val MAX_RECENT_BRUSHES = 10
 /** Brush card preview size in px. */
 const val PREVIEW_W = 440

@@ -304,17 +304,17 @@ impl Document {
     /// The current frame plus up to `before` / `after` neighbouring frames at `opacity`, for the
     /// onion-skin render. Onion frames are forced visible (they are animation guides).
     pub fn onion_views(&self, before: u32, after: u32, opacity: f32) -> Vec<crate::gpu::composite::LayerView<'_>> {
-        let Some(m) = &self.motion else { return self.all_views() };
-        let current = m.current.min(m.frames.len().saturating_sub(1));
+        let Some(m) = self.motion.as_ref().filter(|m| !m.frames.is_empty()) else { return self.layer_views() };
+        let current = m.current.min(m.frames.len() - 1);
         let mut frames: Vec<(LayerId, f32)> = Vec::new();
-        for i in (current.saturating_sub(before as usize)..current).rev() {
+        // Onion frames render below the current frame (farthest first); the current one last.
+        for i in current.saturating_sub(before as usize)..current {
             frames.push((m.frames[i], opacity));
         }
-        // Onion frames render below the current frame; the current one last.
+        for i in (current + 1..(current + 1 + after as usize).min(m.frames.len())).rev() {
+            frames.push((m.frames[i], opacity));
+        }
         frames.push((m.frames[current], 1.0));
-        for i in current + 1..(current + 1 + after as usize).min(m.frames.len()) {
-            frames.push((m.frames[i], opacity));
-        }
         self.frame_views(&frames)
     }
 
@@ -436,7 +436,9 @@ impl Document {
     /// none) and clears the mask edit target.
     pub fn focus_current_frame(&mut self) {
         let Some(frame) = self.current_frame() else { return };
-        if !self.in_current_frame(self.active) {
+        // The frame group is an internal container (hidden in the UI): never leave it active.
+        let outside = !self.in_current_frame(self.active) || self.active == frame;
+        if outside {
             self.edit_target = EditTarget::Pixels;
         }
         let empty = self.subtree_range(frame).map_or(true, |r| r.len() <= 1);
@@ -449,7 +451,7 @@ impl Document {
             self.active = id;
             return;
         }
-        if !self.in_current_frame(self.active) {
+        if outside {
             let range = self.subtree_range(frame).expect("exists");
             self.active = self.layers[range].iter().rev().find(|l| l.kind != LayerKind::Group).map_or(frame, |l| l.id);
         }
@@ -465,6 +467,7 @@ impl Document {
             }
             (m.frames[after.min(m.frames.len() - 1)], m.frames.len())
         };
+        let after = after.min(frame_count - 1);
         if self.layers.len() as u32 >= Self::max_layers(self.size) {
             return Err(DocError::LayerLimit(Self::max_layers(self.size)));
         }

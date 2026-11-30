@@ -90,7 +90,7 @@ fun DesktopCanvasHost(
         var readFrames = 0
         while (true) {
             withFrameNanos { }
-            if (dirty || controller.isStroking) {
+            if (dirty || controller.isStroking || controller.animating) {
                 dirty = false
                 engine.requestFrame(System.nanoTime())
                 readFrames = READBACK_FRAMES

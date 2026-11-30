@@ -62,8 +62,9 @@ class PestoSurfaceView(
         framePending = false
         if (!hasSurface) return
         engine.requestFrame(frameTimeNanos)
-        // Keep frames coming while a stroke is in progress (prediction moves every frame).
-        if (controller.isStroking) scheduleFrame()
+        // Keep frames coming while a stroke is in progress (prediction moves every frame) and while
+        // Motion plays.
+        if (controller.isStroking || controller.animating) scheduleFrame()
     }
 
     @SuppressLint("ClickableViewAccessibility")

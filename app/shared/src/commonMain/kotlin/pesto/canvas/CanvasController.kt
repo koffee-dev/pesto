@@ -86,6 +86,9 @@ class CanvasController(
 
     val isStroking: Boolean get() = strokeTools.isNotEmpty()
 
+    /** Motion playback is running: keep rendering frames (the engine advances playback per frame). */
+    var animating = false
+
     fun setDocumentSize(w: Int, h: Int) {
         canvasW = w.coerceAtLeast(1)
         canvasH = h.coerceAtLeast(1)

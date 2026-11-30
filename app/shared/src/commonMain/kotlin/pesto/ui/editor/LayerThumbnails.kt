@@ -64,7 +64,8 @@ private const val ONTO = 0.3f
  */
 @Composable
 fun LayerThumbnails(state: EditorState, ui: UiState, preferredTop: Dp, areaHeight: Dp, modifier: Modifier = Modifier) {
-    LaunchedEffect(state.layers, state.canUndo, state.canRedo) { state.requestThumbnails(124) }
+    val playing = state.motion?.playing == true
+    LaunchedEffect(state.layers, state.canUndo, state.canRedo, playing) { if (!playing) state.requestThumbnails(124) }
     var openGroup by remember { mutableStateOf<Long?>(null) }
     if (openGroup != null && state.layers.none { it.id == openGroup && it.isGroup }) openGroup = null
     val shown = state.layers.filter { it.parent == openGroup }.asReversed()
@@ -182,7 +183,7 @@ private fun Thumbnail(state: EditorState, layer: LayerInfo, selected: Boolean, m
     Box(modifier.size(FrescoMetrics.thumb).semanticsLabel("Layer ${layer.name}"), contentAlignment = Alignment.Center) {
         LayerThumbImage(state, layer, selected, FrescoMetrics.thumb)
         if (!layer.visible) Badge(FrescoIcons.EyeOff, Modifier.align(Alignment.TopEnd).testTag("hidden-badge-${layer.id}"))
-        if (layer.kind == "Vector") {
+        if (layer.kind == "Vector" && !state.selectMultiple) {
             Badge(FrescoIcons.VectorBrush, Modifier.align(Alignment.TopStart).testTag("vector-badge-${layer.id}"))
         }
         if (layer.hasMask) {

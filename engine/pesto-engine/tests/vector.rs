@@ -300,3 +300,32 @@ fn vector_session_benchmark() {
     );
     assert!(last < 500.0, "per-stroke commit time must not grow into the hundreds of ms (last10 avg {last:.2})");
 }
+
+#[test]
+fn merging_down_onto_a_vector_layer_makes_it_a_pixel_layer() {
+    let dir = tempfile::tempdir().unwrap();
+    let e = start(dir.path());
+    e.send(Command::SetColor(RED));
+    stroke(&e, (20.0, 40.0), (108.0, 40.0), 12);
+    // A pixel stroke goes on a new pixel layer above the vector layer.
+    e.send(Command::SetBrush { preset_id: "pesto.builtin.round".into(), size_px: 14.0, flow: 1.0, opacity: 1.0, smoothing: 0.0 });
+    stroke(&e, (20.0, 88.0), (108.0, 88.0), 12);
+    let (_, pixel_layer) = layers(&e);
+    e.send(Command::Layer(LayerCommand::MergeDown { id: pesto_engine::doc::LayerId(pixel_layer) }));
+    let (ls, active) = layers(&e);
+    assert_eq!(ls.len(), 2, "background layer + the merged layer");
+    assert_eq!(ls.iter().find(|l| l.id.0 == active).unwrap().kind, LayerKind::Pixel, "merged pixels make it a pixel layer");
+    // Erasing re-rendered the layer from its strokes before, wiping the merged pixels; now the pixel
+    // eraser edits pixels and the merged stroke stays.
+    e.send(Command::SetEraser(true));
+    stroke(&e, (64.0, 20.0), (64.0, 60.0), 8);
+    let img = image(&e, dir.path(), "merged-erased");
+    assert!(is_ink(pixel(&img, 30, 88)), "the merged pixel stroke survives");
+    assert!(is_ink(pixel(&img, 30, 40)), "only the erased part of the vector ink is gone");
+    assert!(!is_ink(pixel(&img, 64, 40)));
+    // Undo (eraser, merge) gives the editable vector layer back.
+    e.send(Command::Undo);
+    e.send(Command::Undo);
+    let (ls, _) = layers(&e);
+    assert!(ls.iter().any(|l| l.kind == LayerKind::Vector));
+}

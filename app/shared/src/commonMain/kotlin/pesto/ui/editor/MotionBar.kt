@@ -7,8 +7,14 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
+import androidx.compose.ui.platform.LocalDensity
+import kotlinx.coroutines.delay
+import pesto.state.FRAME_THUMB_DELAY_MS
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -34,6 +40,8 @@ import kotlin.math.roundToInt
 
 private val FrameTile = 46.dp
 private val FrameGap = 6.dp
+/** The strip scrolls past this width instead of running off the screen. */
+private val MaxStripWidth = 620.dp
 
 /**
  * Fresco's Motion bar: the frame strip (thumbnails, "n/total", +) above the Play all / Settings
@@ -44,14 +52,29 @@ private val FrameGap = 6.dp
 fun MotionBar(state: EditorState, ui: UiState, modifier: Modifier = Modifier) {
     val m = state.motion ?: return
     if (!m.enabled) return
+    val density = LocalDensity.current
     val anchors = remember { HashMap<String, Rect>() }
     fun Modifier.anchor(key: String) = onGloballyPositioned { anchors[key] = it.boundsInWindow() }
+    LaunchedEffect(state.frameThumbVersion, m.current) {
+        delay(FRAME_THUMB_DELAY_MS)
+        state.requestCurrentFrameThumbnail()
+    }
+    val frames = rememberScrollState()
+    // Keep the current frame in view (new frames are added after it).
+    LaunchedEffect(m.current, m.frames.size) {
+        val pitch = with(density) { (FrameTile + FrameGap).roundToPx() }
+        frames.animateScrollTo((m.current * pitch - frames.viewportSize / 2 + pitch / 2).coerceAtLeast(0))
+    }
     Column(modifier, horizontalAlignment = Alignment.CenterHorizontally) {
         Row(
-            Modifier.background(Fresco.colors.panel, RoundedCornerShape(3.dp)).padding(horizontal = 8.dp, vertical = 6.dp),
+            Modifier.widthIn(max = MaxStripWidth).background(Fresco.colors.panel, RoundedCornerShape(3.dp)).padding(horizontal = 8.dp, vertical = 6.dp),
             horizontalArrangement = Arrangement.spacedBy(FrameGap),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+          Row(
+            Modifier.weight(1f, fill = false).horizontalScroll(frames).testTag("frame-strip"),
+            horizontalArrangement = Arrangement.spacedBy(FrameGap),
+          ) {
             for (index in m.frames.indices) {
                 FrameThumb(
                     state, index, index == m.current,
@@ -68,6 +91,7 @@ fun MotionBar(state: EditorState, ui: UiState, modifier: Modifier = Modifier) {
                         },
                 )
             }
+          }
             FrescoText("${m.current + 1}/${m.frames.size}", Modifier.padding(horizontal = 4.dp), style = Fresco.type.secondary)
             IconButton(FrescoIcons.Plus, "Add frame", { state.addFrame() }, size = 34.dp, iconSize = 18.dp)
         }
