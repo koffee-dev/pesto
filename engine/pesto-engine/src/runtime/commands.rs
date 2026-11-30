@@ -90,6 +90,26 @@ pub enum MotionCommand {
     RequestFrameThumbnail { index: usize, max: u32 },
 }
 
+/// Selections (Fresco's Selection tool and its action bar).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum SelectionCommand {
+    /// A closed shape in canvas px (lasso, rectangle, ellipse and polygon all arrive as polygons).
+    Polygon { points: Vec<[f32; 2]>, mode: crate::doc::selection::SelectionMode },
+    All,
+    Deselect,
+    Invert,
+    /// Erases the selected pixels of the active layer.
+    Clear,
+    /// Fills the selection on the active layer with the current colour.
+    Fill,
+    /// Copies the selected pixels of the active layer to a new layer above it.
+    Copy,
+    /// As [`Self::Copy`], also clearing them from the active layer.
+    Cut,
+    /// Gives the active layer a mask that hides everything outside the selection.
+    Mask,
+}
+
 /// Move & transform of the active layer (its pixels and mask, or a vector layer's strokes).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum TransformCommand {
@@ -171,6 +191,7 @@ pub enum Command {
     Motion(MotionCommand),
     /// Move & transform.
     Transform(TransformCommand),
+    Selection(SelectionCommand),
 }
 
 /// A brush as the brush panel lists it.
@@ -241,6 +262,9 @@ pub enum Event {
     /// Move & transform started (`active`, with the layer's content bounds `[x0, y0, x1, y1]` in
     /// canvas px before transforming) or ended (`active = false`: committed, cancelled or refused).
     Transform { active: bool, bounds: [f32; 4] },
+    /// The selection changed: its outline (closed polylines, canvas px) for the marching ants and
+    /// its bounds; `active = false` = nothing selected.
+    Selection { active: bool, outline: Vec<Vec<[f32; 2]>>, bounds: [f32; 4] },
 }
 
 /// Engine start-up configuration.

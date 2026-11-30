@@ -49,6 +49,8 @@ pub enum UndoRecord {
     Frame { id: LayerId, index: usize, layers: Option<Vec<Layer>> },
     /// A whole tile grid (layer pixels, or a mask for mask ids) to swap back in (Move & transform).
     Grid { id: LayerId, grid: TileGrid },
+    /// The selection to swap back in.
+    Selection(Option<TileGrid>),
     /// Several records undone and redone as one step (applied last to first).
     Group(Vec<UndoRecord>),
 }
@@ -96,6 +98,7 @@ impl UndoRecord {
             UndoRecord::Mask { mask: Some(m), .. } => m.tile_count() * TILE_BYTES,
             UndoRecord::Frame { layers: Some(layers), .. } => layers.iter().map(layer_bytes).sum(),
             UndoRecord::Grid { grid, .. } => grid.tile_count() * TILE_BYTES,
+            UndoRecord::Selection(Some(g)) => g.tile_count() * TILE_BYTES,
             _ => 0,
         }
     }
@@ -240,6 +243,10 @@ impl UndoRecord {
                 tiles.sort_by_key(|(_, k)| *k);
                 tiles.dedup();
                 (UndoRecord::Grid { id, grid }, Changed { layers: vec![id], tiles, structure: false, vectors: vec![] })
+            }
+            UndoRecord::Selection(sel) => {
+                let old = std::mem::replace(&mut doc.selection, sel);
+                (UndoRecord::Selection(old), Changed { layers: vec![], tiles: vec![], structure: false, vectors: vec![] })
             }
             UndoRecord::Group(records) => {
                 let mut inverses = Vec::with_capacity(records.len());

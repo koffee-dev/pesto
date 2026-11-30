@@ -223,6 +223,8 @@ pub struct Document {
     pub edit_target: EditTarget,
     /// Motion frames, once the document has been switched to animation (not created otherwise).
     pub motion: Option<Motion>,
+    /// The active selection (alpha = selected; not saved with the document).
+    pub selection: Option<TileGrid>,
     next_id: u64,
     next_name: u32,
 }
@@ -230,7 +232,7 @@ pub struct Document {
 impl Document {
     pub fn new(size: UVec2, dpi: f32) -> Self {
         let size = size.clamp(UVec2::ONE, UVec2::splat(MAX_CANVAS_SIDE));
-        let mut d = Self { size, dpi, background: [1.0; 4], layers: Vec::new(), active: LayerId(0), edit_target: EditTarget::Pixels, motion: None, next_id: 1, next_name: 1 };
+        let mut d = Self { size, dpi, background: [1.0; 4], layers: Vec::new(), active: LayerId(0), edit_target: EditTarget::Pixels, motion: None, selection: None, next_id: 1, next_name: 1 };
         let first = d.new_pixel_layer();
         d.active = first.id;
         d.layers.push(first);
@@ -240,7 +242,7 @@ impl Document {
     /// Restores a document from saved parts (file loading).
     pub fn from_parts(size: UVec2, dpi: f32, background: [f32; 4], layers: Vec<Layer>, active: LayerId, next_name: u32, motion: Option<Motion>) -> Self {
         let next_id = layers.iter().map(|l| l.id.0).max().unwrap_or(0) + 1;
-        let mut d = Self { size, dpi, background, layers, active, edit_target: EditTarget::Pixels, motion, next_id, next_name };
+        let mut d = Self { size, dpi, background, layers, active, edit_target: EditTarget::Pixels, motion, selection: None, next_id, next_name };
         d.sanitize_motion();
         d
     }

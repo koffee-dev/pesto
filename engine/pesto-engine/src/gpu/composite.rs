@@ -497,7 +497,7 @@ impl Compositor {
                     &self.blank_view
                 };
                 // The merge pass overwrites every pixel of scratch_out.
-                self.merge.encode(gpu, &mut enc, input, stroke_view, &self.scratch_out_view, merge_mode(s.mode()), s.opacity(), s.alpha_lock(), s.merge_texture(key));
+                self.merge.encode(gpu, &mut enc, input, stroke_view, &self.scratch_out_view, merge_mode(s.mode()), s.opacity(), s.alpha_lock(), s.merge_texture(key), s.clip_for(key));
                 have_scratch_out = true;
                 active_src = Some(&self.scratch_out_view);
             }

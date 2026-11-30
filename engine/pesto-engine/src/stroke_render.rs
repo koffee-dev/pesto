@@ -8,7 +8,7 @@
 use crate::brush::{DabBlend, DabParams, TextureMode};
 use crate::geom::IRect;
 use crate::gpu::dab_pipeline::{DabInstance, DabPipeline, DabUniforms, MAX_DABS_PER_PASS};
-use crate::gpu::merge_pipeline::{MergeMode, MergePipeline, MergeTexture};
+use crate::gpu::merge_pipeline::{Clip, MergeMode, MergePipeline, MergeTexture};
 use crate::gpu::{GpuContext, TileGrid, TileKey, TILE};
 use glam::{IVec2, UVec2};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -155,6 +155,8 @@ pub struct StrokeRenderer {
     stroke_texture: Option<TextureRef>,
     scratch: wgpu::Texture,
     scratch_view: wgpu::TextureView,
+    /// The selection this stroke is clipped to (a copy taken when the stroke starts).
+    clip: Option<std::sync::Arc<HashMap<TileKey, (wgpu::Texture, wgpu::TextureView)>>>,
 }
 
 fn merge_mode(b: DabBlend) -> MergeMode {
@@ -215,6 +217,38 @@ impl StrokeRenderer {
             stroke_texture: None,
             scratch,
             scratch_view,
+            clip: None,
+        }
+    }
+
+    /// Clips the stroke to `selection` (a GPU copy of its tiles, so the document can change while
+    /// the stroke is drawn); `None` = no clipping. Call after [`Self::begin`].
+    pub fn set_clip(&mut self, gpu: &GpuContext, selection: Option<&TileGrid>) {
+        self.clip = selection.map(|grid| {
+            let mut enc = gpu.device.create_command_encoder(&Default::default());
+            let mut out = HashMap::new();
+            for k in grid.keys() {
+                let Some(tile) = grid.get(*k) else { continue };
+                let tex = tile_texture(gpu, grid.format(), wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST, "stroke clip");
+                enc.copy_texture_to_texture(tile.texture.as_image_copy(), tex.as_image_copy(), wgpu::Extent3d { width: TILE, height: TILE, depth_or_array_layers: 1 });
+                let view = tex.create_view(&Default::default());
+                out.insert(*k, (tex, view));
+            }
+            gpu.queue.submit([enc.finish()]);
+            std::sync::Arc::new(out)
+        });
+    }
+
+    /// Uses `other`'s clip (the predicted tail shares the stroke's selection copy).
+    pub fn share_clip(&mut self, other: &StrokeRenderer) {
+        self.clip = other.clip.clone();
+    }
+
+    /// The clip for one tile.
+    pub fn clip_for(&self, key: TileKey) -> Clip<'_> {
+        match &self.clip {
+            None => Clip::None,
+            Some(tiles) => tiles.get(&key).map_or(Clip::Outside, |(_, v)| Clip::Tile(v)),
         }
     }
 
@@ -234,6 +268,7 @@ impl StrokeRenderer {
         self.opacity = opacity.clamp(0.0, 1.0);
         self.alpha_lock = alpha_lock;
         self.stroke_texture = None;
+        self.clip = None;
     }
 
     /// Grain for the merge pass, when the brush textures the whole stroke.
@@ -391,6 +426,10 @@ impl StrokeRenderer {
                 continue;
             }
             let Some(stroke_view) = self.stroke_view(key) else { continue };
+            // Outside the selection nothing lands (and no empty tile is created).
+            if matches!(self.clip_for(key), Clip::Outside) {
+                continue;
+            }
             let layer_tile = layer.get_or_alloc(gpu, key);
             enc.copy_texture_to_texture(
                 layer_tile.texture.as_image_copy(),
@@ -398,7 +437,8 @@ impl StrokeRenderer {
                 wgpu::Extent3d { width: TILE, height: TILE, depth_or_array_layers: 1 },
             );
             let tex = self.merge_texture(key);
-            self.merge.encode(gpu, &mut enc, &self.scratch_view, stroke_view, &layer_tile.view, merge_mode(self.mode), self.opacity, self.alpha_lock, tex);
+            let clip = self.clip_for(key);
+            self.merge.encode(gpu, &mut enc, &self.scratch_view, stroke_view, &layer_tile.view, merge_mode(self.mode), self.opacity, self.alpha_lock, tex, clip);
         }
         gpu.queue.submit([enc.finish()]);
         self.cancel();

@@ -14,6 +14,7 @@ struct M {
     brightness: f32,
     contrast: f32,
     depth: f32,
+    clip: u32,          // 1: the stroke only lands inside the selection (binding 5's alpha)
 };
 
 @group(0) @binding(0) var<uniform> U: M;
@@ -21,6 +22,7 @@ struct M {
 @group(0) @binding(2) var stroke: texture_2d<f32>;
 @group(0) @binding(3) var grains: texture_2d_array<f32>;
 @group(0) @binding(4) var samp_repeat: sampler;
+@group(0) @binding(5) var selection: texture_2d<f32>;
 
 fn textured(a: f32, canvas: vec2<f32>) -> f32 {
     let gsize = f32(textureDimensions(grains).x);
@@ -50,6 +52,9 @@ fn fs(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
     var sa = 1.0 - st.a;
     if (U.grain_enabled == 1u) {
         sa = textured(sa, U.tile_origin + p.xy);
+    }
+    if (U.clip == 1u) {
+        sa = sa * textureLoad(selection, ip, 0).a;
     }
     let s = vec4(st.rgb * sa, sa) * U.opacity;
     var o: vec4<f32>;

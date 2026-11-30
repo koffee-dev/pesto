@@ -1,7 +1,8 @@
 //! The engine state machine: handles one command at a time on the render thread. `Engine` wraps it
 //! in a thread; replay and tests drive it directly.
 
-use super::commands::{BrushSummary, Command, EngineConfig, Event, LayerCommand, LayerInfo, MotionCommand, MotionInfo, TransformCommand};
+use super::commands::{BrushSummary, Command, EngineConfig, Event, LayerCommand, LayerInfo, MotionCommand, MotionInfo, SelectionCommand, TransformCommand};
+use crate::doc::selection::{self as sel, SelectionMode};
 use crate::gpu::transform::{SourceImage, TransformPipeline};
 use glam::Affine2;
 use crate::brush::library::Library;
@@ -80,6 +81,15 @@ struct ActiveVector {
     last_pressure: f32,
     /// Builder knots already fed to the live preview renderer.
     emitted: usize,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SelEdit {
+    Clear,
+    Fill,
+    Copy,
+    Cut,
+    Mask,
 }
 
 /// A Move & transform in progress on one layer.
@@ -389,6 +399,7 @@ impl Core {
             Command::RequestFrame { vsync_ns } => self.frame(vsync_ns),
             Command::Motion(mc) => self.motion_command(mc),
             Command::Transform(tc) => self.transform_command(tc),
+            Command::Selection(sc) => self.selection_command(sc),
         }
     }
 
@@ -1463,6 +1474,8 @@ impl Core {
         builder.set_diameter_fn(Arc::new(move |p| spacing_eval.diameter_at(p)));
         let (tip, texture) = Self::tip_and_texture(&preset, self.renderer.atlas());
         self.renderer.begin(&self.gpu, d.doc.size, mode, self.brush.opacity, alpha_lock);
+        // Painting (pixels or a mask) stays inside the selection.
+        self.renderer.set_clip(&self.gpu, d.doc.selection.as_ref());
         self.vector = None;
         self.stroke = Some(ActiveStroke {
             builder,
@@ -1715,6 +1728,275 @@ impl Core {
                 l.pixels = Some(grid);
             }
         }
+    }
+
+    // ---- selection -------------------------------------------------------------------------
+
+    fn selection_command(&mut self, sc: SelectionCommand) {
+        self.commit_stroke();
+        self.commit_vector();
+        if self.doc.is_none() {
+            return;
+        }
+        match sc {
+            SelectionCommand::Polygon { points, mode } => {
+                let pts: Vec<glam::Vec2> = points.iter().map(|p| glam::Vec2::new(p[0], p[1])).collect();
+                self.select_polygon(&pts, mode);
+            }
+            SelectionCommand::All => {
+                let Some(d) = &self.doc else { return };
+                let s = d.doc.size.as_vec2();
+                self.select_polygon(&[glam::Vec2::ZERO, glam::Vec2::new(s.x, 0.0), s, glam::Vec2::new(0.0, s.y)], SelectionMode::Replace);
+            }
+            SelectionCommand::Deselect => {
+                let Some(d) = &mut self.doc else { return };
+                if d.doc.selection.is_none() {
+                    return;
+                }
+                let old = d.doc.selection.take();
+                d.undo.push(UndoRecord::Selection(old));
+                self.after_selection_change();
+            }
+            SelectionCommand::Invert => {
+                let Some(d) = &mut self.doc else { return };
+                let mut grid = TileGrid::new(LAYER_FORMAT, d.doc.size);
+                let all: Vec<TileKey> = grid.tiles_for_rect(grid.canvas_rect()).collect();
+                let old = d.doc.selection.as_ref().map(|g| g.read_tiles(&self.gpu, &all)).unwrap_or_else(|| vec![None; all.len()]);
+                for (k, bytes) in all.iter().zip(old) {
+                    let mut cov = bytes.map(|b| sel::alpha_of(&b)).unwrap_or_else(|| vec![0; crate::doc::undo::TILE_BYTES / 4]);
+                    cov.iter_mut().for_each(|a| *a = 255 - *a);
+                    if cov.iter().any(|&a| a != 0) {
+                        grid.write_tile(&self.gpu, *k, &sel::to_rgba(&cov));
+                    }
+                }
+                let old = std::mem::replace(&mut d.doc.selection, (grid.tile_count() > 0).then_some(grid));
+                d.undo.push(UndoRecord::Selection(old));
+                self.after_selection_change();
+            }
+            SelectionCommand::Clear => self.selection_edit(SelEdit::Clear),
+            SelectionCommand::Fill => self.selection_edit(SelEdit::Fill),
+            SelectionCommand::Copy => self.selection_edit(SelEdit::Copy),
+            SelectionCommand::Cut => self.selection_edit(SelEdit::Cut),
+            SelectionCommand::Mask => self.selection_edit(SelEdit::Mask),
+        }
+    }
+
+    fn select_polygon(&mut self, points: &[glam::Vec2], mode: SelectionMode) {
+        let Some(d) = &mut self.doc else { return };
+        let size = d.doc.size;
+        let mut grid = TileGrid::new(LAYER_FORMAT, size);
+        let shape_rect = {
+            let (lo, hi) = points.iter().fold((glam::Vec2::splat(f32::MAX), glam::Vec2::splat(f32::MIN)), |(a, b), p| (a.min(*p), b.max(*p)));
+            IRect { min: lo.floor().as_ivec2(), max: hi.ceil().as_ivec2() }
+        };
+        // Tiles that can change: the shape's, plus (when combining) every existing selection tile.
+        let mut keys: Vec<TileKey> = if shape_rect.is_empty() { Vec::new() } else { grid.tiles_for_rect(shape_rect).collect() };
+        if mode != SelectionMode::Replace {
+            if let Some(old) = &d.doc.selection {
+                keys.extend(old.keys().copied());
+            }
+        }
+        keys.sort();
+        keys.dedup();
+        let old_data = match (&d.doc.selection, mode) {
+            (Some(old), SelectionMode::Add | SelectionMode::Subtract) => old.read_tiles(&self.gpu, &keys),
+            _ => vec![None; keys.len()],
+        };
+        for (k, old) in keys.iter().zip(old_data) {
+            let shape = sel::rasterize_polygon(points, *k);
+            let old_cov = old.map(|b| sel::alpha_of(&b));
+            let cov = sel::combine(old_cov.as_deref(), shape.as_deref(), mode);
+            if cov.iter().any(|&a| a != 0) {
+                grid.write_tile(&self.gpu, *k, &sel::to_rgba(&cov));
+            }
+        }
+        let new = (grid.tile_count() > 0).then_some(grid);
+        if new.is_none() && d.doc.selection.is_none() {
+            return self.emit_selection();
+        }
+        let old = std::mem::replace(&mut d.doc.selection, new);
+        d.undo.push(UndoRecord::Selection(old));
+        self.after_selection_change();
+    }
+
+    fn after_selection_change(&mut self) {
+        self.emit_selection();
+        self.emit_undo_state();
+    }
+
+    /// Sends the selection outline (traced at a resolution that keeps the work bounded).
+    fn emit_selection(&mut self) {
+        let Some(d) = &self.doc else { return };
+        let Some(grid) = &d.doc.selection else {
+            return self.events.push(Event::Selection { active: false, outline: vec![], bounds: [0.0; 4] });
+        };
+        let keys: Vec<TileKey> = grid.keys().copied().collect();
+        let data: std::collections::HashMap<TileKey, Vec<u8>> = keys.iter().copied().zip(grid.read_tiles(&self.gpu, &keys)).filter_map(|(k, b)| b.map(|b| (k, b))).collect();
+        let size = d.doc.size;
+        let t = crate::gpu::TILE;
+        let alpha = |x: u32, y: u32| -> u8 {
+            let k = TileKey { x: (x / t) as i32, y: (y / t) as i32 };
+            data.get(&k).map_or(0, |b| b[(((y % t) * t + (x % t)) * 4 + 3) as usize])
+        };
+        let step = (size.max_element() / 1024).max(1);
+        let outline = sel::outline(size.x, size.y, step, alpha);
+        let (mut lo, mut hi) = (glam::Vec2::splat(f32::MAX), glam::Vec2::splat(f32::MIN));
+        for p in outline.iter().flatten() {
+            lo = lo.min(glam::Vec2::from(*p));
+            hi = hi.max(glam::Vec2::from(*p));
+        }
+        let bounds = if lo.x <= hi.x { [lo.x, lo.y, hi.x, hi.y] } else { [0.0; 4] };
+        self.events.push(Event::Selection { active: true, outline, bounds });
+    }
+
+    /// Selection action-bar edits of the active layer.
+    fn selection_edit(&mut self, edit: SelEdit) {
+        let color = self.color;
+        let Some(d) = &mut self.doc else { return };
+        let Some(selection) = &d.doc.selection else { return };
+        let id = d.doc.active;
+        let blocked = match edit {
+            SelEdit::Copy => d.doc.layer(id).map_or(true, |l| l.pixels.is_none()),
+            SelEdit::Mask => d.doc.layer(id).map_or(true, |l| l.pixels.is_none()),
+            _ => d.doc.can_paint(id).is_err(),
+        };
+        if blocked {
+            if let Err(reason) = d.doc.can_paint(id) {
+                self.events.push(Event::StrokeRejected { reason });
+            }
+            return;
+        }
+        let sel_keys: Vec<TileKey> = selection.keys().copied().collect();
+        let sel_data: Vec<Vec<u8>> = selection.read_tiles(&self.gpu, &sel_keys).into_iter().map(|b| b.map(|b| sel::alpha_of(&b)).unwrap_or_default()).collect();
+        let mut records = Vec::new();
+        let mut tiles: Vec<(LayerId, TileKey)> = Vec::new();
+        let mut vector_edits = Vec::new();
+        let action;
+        match edit {
+            SelEdit::Clear | SelEdit::Fill | SelEdit::Cut | SelEdit::Copy => {
+                let grid = d.doc.grid(id).expect("checked");
+                let px = grid.read_tiles(&self.gpu, &sel_keys);
+                // The selected part, for Copy / Cut.
+                let mut lifted: Vec<(TileKey, Vec<u8>)> = Vec::new();
+                let mut writes: Vec<(TileKey, Option<Vec<u8>>)> = Vec::new();
+                for ((k, cov), p) in sel_keys.iter().zip(&sel_data).zip(px) {
+                    if cov.is_empty() {
+                        continue;
+                    }
+                    match edit {
+                        SelEdit::Copy | SelEdit::Cut => {
+                            let Some(p) = &p else { continue };
+                            let mut part = p.clone();
+                            for (c, &a) in part.chunks_exact_mut(4).zip(cov) {
+                                c.iter_mut().for_each(|v| *v = ((*v as u32 * a as u32 + 127) / 255) as u8);
+                            }
+                            if part.iter().any(|&v| v != 0) {
+                                lifted.push((*k, part));
+                            }
+                            if edit == SelEdit::Cut {
+                                let mut rest = p.clone();
+                                for (c, &a) in rest.chunks_exact_mut(4).zip(cov) {
+                                    c.iter_mut().for_each(|v| *v = ((*v as u32 * (255 - a as u32) + 127) / 255) as u8);
+                                }
+                                writes.push((*k, rest.iter().any(|&v| v != 0).then_some(rest)));
+                            }
+                        }
+                        SelEdit::Clear => {
+                            let Some(p) = &p else { continue };
+                            let mut rest = p.clone();
+                            for (c, &a) in rest.chunks_exact_mut(4).zip(cov) {
+                                c.iter_mut().for_each(|v| *v = ((*v as u32 * (255 - a as u32) + 127) / 255) as u8);
+                            }
+                            writes.push((*k, rest.iter().any(|&v| v != 0).then_some(rest)));
+                        }
+                        SelEdit::Fill => {
+                            let base = p.unwrap_or_else(|| vec![0; cov.len() * 4]);
+                            let mut out = base.clone();
+                            let premul = [color[0] * color[3], color[1] * color[3], color[2] * color[3], color[3]];
+                            for (o, &a) in out.chunks_exact_mut(4).zip(cov) {
+                                let s = a as f32 / 255.0;
+                                let src = premul.map(|v| v * s);
+                                for i in 0..4 {
+                                    let dst = o[i] as f32 / 255.0;
+                                    o[i] = ((src[i] + dst * (1.0 - src[3])) * 255.0 + 0.5).clamp(0.0, 255.0) as u8;
+                                }
+                            }
+                            writes.push((*k, Some(out)));
+                        }
+                        SelEdit::Mask => {}
+                    }
+                }
+                if !writes.is_empty() {
+                    let keys: Vec<TileKey> = writes.iter().map(|(k, _)| *k).collect();
+                    let grid = d.doc.grid(id).expect("checked");
+                    let before = capture_tiles(&self.gpu, grid, keys.iter().copied());
+                    let grid = d.doc.grid_mut(id).expect("checked");
+                    for (k, w) in writes {
+                        match w {
+                            Some(b) => grid.write_tile(&self.gpu, k, &b),
+                            None => {
+                                grid.remove(k);
+                            }
+                        }
+                        tiles.push((id, k));
+                    }
+                    records.push(UndoRecord::Pixels { layer: id, tiles: before });
+                    // Editing a vector layer's pixels makes it a pixel layer.
+                    records.extend(bake_to_pixels(&mut d.doc, id, &mut vector_edits));
+                }
+                if matches!(edit, SelEdit::Copy | SelEdit::Cut) {
+                    if lifted.is_empty() && records.is_empty() {
+                        return;
+                    }
+                    let index = d.doc.index_of(id).map_or(0, |i| i + 1);
+                    let new_id = match d.doc.add_layer(id) {
+                        Ok(n) => n,
+                        Err(e) => return self.error(e),
+                    };
+                    let grid = d.doc.grid_mut(new_id).expect("pixel layer");
+                    for (k, b) in &lifted {
+                        grid.write_tile(&self.gpu, *k, b);
+                        tiles.push((new_id, *k));
+                    }
+                    d.doc.active = new_id;
+                    records.push(UndoRecord::AddLayer { id: new_id, index, layer: None });
+                    action = ActionKind::LayerAdd;
+                } else {
+                    if records.is_empty() {
+                        return;
+                    }
+                    action = if edit == SelEdit::Fill { ActionKind::Stroke } else { ActionKind::LayerClear };
+                }
+            }
+            SelEdit::Mask => {
+                // Hidden = 1 − selected, over the whole canvas.
+                let size = d.doc.size;
+                let mut mask = TileGrid::new(LAYER_FORMAT, size);
+                let all: Vec<TileKey> = mask.tiles_for_rect(mask.canvas_rect()).collect();
+                for k in &all {
+                    let cov = sel_keys.iter().position(|s| s == k).map(|i| &sel_data[i]);
+                    let hidden: Vec<u8> = match cov {
+                        Some(c) if !c.is_empty() => c.iter().map(|a| 255 - a).collect(),
+                        _ => vec![255; crate::doc::undo::TILE_BYTES / 4],
+                    };
+                    if hidden.iter().any(|&a| a != 0) {
+                        mask.write_tile(&self.gpu, *k, &sel::to_rgba(&hidden));
+                        tiles.push((id.mask(), *k));
+                    }
+                }
+                let old = d.doc.layer_mut(id).expect("checked").mask.replace(mask);
+                if let Some(l) = d.doc.layer_mut(id) {
+                    l.props.mask_enabled = true;
+                }
+                records.push(UndoRecord::Mask { id, mask: old });
+                action = ActionKind::LayerProps;
+            }
+        }
+        d.undo.push(UndoRecord::Group(records));
+        d.compositor.invalidate_all();
+        self.journal_with_vectors(action, &tiles, vector_edits);
+        self.emit_layers();
+        self.emit_undo_state();
     }
 
     // ---- move & transform ------------------------------------------------------------------
@@ -2307,6 +2589,7 @@ impl Core {
                 let mut eval = DynamicsEval::new(&s.preset, &s.params, s.seed ^ 0x9E37_79B9_7F4A_7C15);
                 let dabs: Vec<DabParams> = s.builder.predict(&s.predicted).iter().flat_map(|p| eval.eval(p)).collect();
                 self.predictor.begin(&self.gpu, d.doc.size, self.renderer.mode(), self.renderer.opacity(), self.renderer.alpha_lock());
+                self.predictor.share_clip(&self.renderer);
                 self.predictor.add_dabs(&self.gpu, &dabs, s.tip, s.texture);
             }
         }
