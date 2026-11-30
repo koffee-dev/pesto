@@ -95,6 +95,11 @@ pub enum MotionCommand {
 pub enum SelectionCommand {
     /// A closed shape in canvas px (lasso, rectangle, ellipse and polygon all arrive as polygons).
     Polygon { points: Vec<[f32; 2]>, mode: crate::doc::selection::SelectionMode },
+    /// Magic wand at canvas px (`x`, `y`): the connected area of similar colour. `tolerance` 0..1;
+    /// `all_layers` samples the visible artwork instead of the active layer.
+    Wand { x: f32, y: f32, tolerance: f32, all_layers: bool, mode: crate::doc::selection::SelectionMode },
+    /// Softens the selection edge by `radius` px.
+    Feather { radius: f32 },
     All,
     Deselect,
     Invert,

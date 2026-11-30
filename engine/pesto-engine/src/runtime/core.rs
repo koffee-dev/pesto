@@ -101,6 +101,10 @@ struct ActiveTransform {
     /// Vector layers: the strokes before the transform (their curves are transformed on commit).
     strokes: Option<Vec<VectorStroke>>,
     matrix: Affine2,
+    /// Transforming a selection: the unselected rest of the layer (stays put, drawn under the
+    /// moving part) and the selection itself (moves with it; original kept for cancel/undo).
+    rest: Option<TileGrid>,
+    selection: Option<(TileGrid, Option<SourceImage>)>,
 }
 
 struct DocState {
@@ -1743,6 +1747,15 @@ impl Core {
                 let pts: Vec<glam::Vec2> = points.iter().map(|p| glam::Vec2::new(p[0], p[1])).collect();
                 self.select_polygon(&pts, mode);
             }
+            SelectionCommand::Wand { x, y, tolerance, all_layers, mode } => self.select_wand(x, y, tolerance, all_layers, mode),
+            SelectionCommand::Feather { radius } => {
+                let Some(d) = &self.doc else { return };
+                let Some(full) = self.selection_full() else { return };
+                let mut full = full;
+                let size = d.doc.size;
+                sel::feather(&mut full, size.x, size.y, radius);
+                self.select_full(full, SelectionMode::Replace);
+            }
             SelectionCommand::All => {
                 let Some(d) = &self.doc else { return };
                 let s = d.doc.size.as_vec2();
@@ -1782,15 +1795,59 @@ impl Core {
     }
 
     fn select_polygon(&mut self, points: &[glam::Vec2], mode: SelectionMode) {
-        let Some(d) = &mut self.doc else { return };
-        let size = d.doc.size;
-        let mut grid = TileGrid::new(LAYER_FORMAT, size);
+        let Some(d) = &self.doc else { return };
+        let grid = TileGrid::new(LAYER_FORMAT, d.doc.size);
         let shape_rect = {
             let (lo, hi) = points.iter().fold((glam::Vec2::splat(f32::MAX), glam::Vec2::splat(f32::MIN)), |(a, b), p| (a.min(*p), b.max(*p)));
             IRect { min: lo.floor().as_ivec2(), max: hi.ceil().as_ivec2() }
         };
+        let keys: Vec<TileKey> = if shape_rect.is_empty() { Vec::new() } else { grid.tiles_for_rect(shape_rect).collect() };
+        self.apply_shape(keys, |k| sel::rasterize_polygon(points, k), mode);
+    }
+
+    /// Magic wand: the connected area around (`x`, `y`) on the active layer or the visible artwork.
+    fn select_wand(&mut self, x: f32, y: f32, tolerance: f32, all_layers: bool, mode: SelectionMode) {
+        let Some(d) = &self.doc else { return };
+        let size = d.doc.size;
+        let rgba = if all_layers {
+            file::flatten(&d.doc, &self.gpu)
+        } else {
+            match d.doc.grid(d.doc.active) {
+                Some(g) => g.read_rgba8(&self.gpu, IRect { min: IVec2::ZERO, max: size.as_ivec2() }),
+                None => return,
+            }
+        };
+        if x < 0.0 || y < 0.0 || x >= size.x as f32 || y >= size.y as f32 {
+            return;
+        }
+        let cov = sel::flood(&rgba, size.x, size.y, x as u32, y as u32, tolerance);
+        self.select_full(cov, mode);
+    }
+
+    /// The selection as canvas-sized coverage (`None` = nothing selected).
+    fn selection_full(&self) -> Option<Vec<u8>> {
+        let d = self.doc.as_ref()?;
+        let grid = d.doc.selection.as_ref()?;
+        let size = d.doc.size;
+        let px = grid.read_rgba8(&self.gpu, IRect { min: IVec2::ZERO, max: size.as_ivec2() });
+        Some(sel::alpha_of(&px))
+    }
+
+    /// Combines canvas-sized coverage with the selection.
+    fn select_full(&mut self, full: Vec<u8>, mode: SelectionMode) {
+        let Some(d) = &self.doc else { return };
+        let size = d.doc.size;
+        let grid = TileGrid::new(LAYER_FORMAT, size);
+        let keys: Vec<TileKey> = grid.tiles_for_rect(grid.canvas_rect()).collect();
+        self.apply_shape(keys, |k| sel::tile_from_full(&full, size.x, size.y, k), mode);
+    }
+
+    /// Combines a shape (`shape(tile)` = its coverage there; `keys` = the tiles it can touch) with
+    /// the selection as one undo step.
+    fn apply_shape(&mut self, mut keys: Vec<TileKey>, shape: impl Fn(TileKey) -> Option<Vec<u8>>, mode: SelectionMode) {
+        let Some(d) = &mut self.doc else { return };
+        let mut grid = TileGrid::new(LAYER_FORMAT, d.doc.size);
         // Tiles that can change: the shape's, plus (when combining) every existing selection tile.
-        let mut keys: Vec<TileKey> = if shape_rect.is_empty() { Vec::new() } else { grid.tiles_for_rect(shape_rect).collect() };
         if mode != SelectionMode::Replace {
             if let Some(old) = &d.doc.selection {
                 keys.extend(old.keys().copied());
@@ -1803,7 +1860,7 @@ impl Core {
             _ => vec![None; keys.len()],
         };
         for (k, old) in keys.iter().zip(old_data) {
-            let shape = sel::rasterize_polygon(points, *k);
+            let shape = shape(*k);
             let old_cov = old.map(|b| sel::alpha_of(&b));
             let cov = sel::combine(old_cov.as_deref(), shape.as_deref(), mode);
             if cov.iter().any(|&a| a != 0) {
@@ -2031,12 +2088,51 @@ impl Core {
                 return self.events.push(Event::Transform { active: false, bounds: [0.0; 4] });
             }
         }
+        let pipeline = self.transform_pipeline.get_or_insert_with(|| TransformPipeline::new(&self.gpu, LAYER_FORMAT));
+        // With a selection on a pixel layer only the selected pixels move (Fresco's selection bar
+        // Transform); vector layers always transform whole strokes.
+        let is_pixel = d.doc.layer(layer).is_some_and(|l| l.kind == LayerKind::Pixel);
+        if is_pixel && d.doc.selection.is_some() {
+            let Some((lifted, rest)) = split_by_selection(&self.gpu, &d.doc, layer) else {
+                self.events.push(Event::Error("Nothing selected on this layer".into()));
+                return self.events.push(Event::Transform { active: false, bounds: [0.0; 4] });
+            };
+            let Some(bounds) = content_bounds(&self.gpu, &lifted) else {
+                self.events.push(Event::Error("Nothing selected on this layer".into()));
+                return self.events.push(Event::Transform { active: false, bounds: [0.0; 4] });
+            };
+            let image = SourceImage::from_grid(&self.gpu, &lifted);
+            let size = d.doc.size;
+            let grid = d.doc.grid_mut(layer).expect("pixel layer");
+            let original = std::mem::replace(grid, TileGrid::new(LAYER_FORMAT, size));
+            if let Some(img) = &image {
+                pipeline.render_onto(&self.gpu, img, Affine2::IDENTITY, grid, Some(&rest));
+            }
+            let sel_grid = d.doc.selection.take().expect("checked");
+            let sel_image = SourceImage::from_grid(&self.gpu, &sel_grid);
+            // The selection is re-rendered from its source on commit; meanwhile keep it in place.
+            let mut live_sel = TileGrid::new(LAYER_FORMAT, size);
+            if let Some(img) = &sel_image {
+                pipeline.render(&self.gpu, img, Affine2::IDENTITY, &mut live_sel);
+            }
+            d.doc.selection = Some(live_sel);
+            self.transform = Some(ActiveTransform {
+                layer,
+                sources: vec![(layer, original, image)],
+                strokes: None,
+                matrix: Affine2::IDENTITY,
+                rest: Some(rest),
+                selection: Some((sel_grid, sel_image)),
+            });
+            d.compositor.invalidate_all();
+            let r = bounds;
+            return self.events.push(Event::Transform { active: true, bounds: [r.min.x as f32, r.min.y as f32, r.max.x as f32, r.max.y as f32] });
+        }
         let bounds = d.doc.grid(layer).and_then(|g| content_bounds(&self.gpu, g));
         let Some(bounds) = bounds else {
             self.events.push(Event::Error("This layer is empty".into()));
             return self.events.push(Event::Transform { active: false, bounds: [0.0; 4] });
         };
-        let pipeline = self.transform_pipeline.get_or_insert_with(|| TransformPipeline::new(&self.gpu, LAYER_FORMAT));
         let mut sources = Vec::new();
         let has_mask = d.doc.layer(layer).is_some_and(|l| l.mask.is_some());
         let ids: Vec<LayerId> = if has_mask { vec![layer, layer.mask()] } else { vec![layer] };
@@ -2051,7 +2147,7 @@ impl Core {
             sources.push((id, original, image));
         }
         let strokes = d.doc.layer(layer).and_then(|l| l.vector.clone());
-        self.transform = Some(ActiveTransform { layer, sources, strokes, matrix: Affine2::IDENTITY });
+        self.transform = Some(ActiveTransform { layer, sources, strokes, matrix: Affine2::IDENTITY, rest: None, selection: None });
         d.compositor.invalidate_all();
         let r = bounds;
         self.events.push(Event::Transform { active: true, bounds: [r.min.x as f32, r.min.y as f32, r.max.x as f32, r.max.y as f32] });
@@ -2065,7 +2161,7 @@ impl Core {
             let Some(grid) = d.doc.grid_mut(*id) else { continue };
             dirty.extend(grid.keys().copied());
             if let Some(img) = image {
-                dirty.extend(pipeline.render(&self.gpu, img, m, grid));
+                dirty.extend(pipeline.render_onto(&self.gpu, img, m, grid, t.rest.as_ref()));
             } else {
                 grid.clear();
             }
@@ -2085,6 +2181,15 @@ impl Core {
         let Some(d) = &mut self.doc else { return };
         let mut records = Vec::new();
         let mut tiles: Vec<(LayerId, TileKey)> = Vec::new();
+        if let Some((original_sel, image)) = t.selection {
+            // The selection moves with the pixels it selected.
+            let mut moved = TileGrid::new(LAYER_FORMAT, d.doc.size);
+            if let (Some(img), Some(pipeline)) = (&image, &self.transform_pipeline) {
+                pipeline.render(&self.gpu, img, t.matrix, &mut moved);
+            }
+            d.doc.selection = (moved.tile_count() > 0).then_some(moved);
+            records.push(UndoRecord::Selection(Some(original_sel)));
+        }
         for (id, original, _) in t.sources {
             if let Some(grid) = d.doc.grid(id) {
                 tiles.extend(grid.keys().map(|k| (id, *k)));
@@ -2132,6 +2237,7 @@ impl Core {
         }
         self.journal_with_vectors(ActionKind::LayerProps, &tiles, vector_edits);
         self.events.push(Event::Transform { active: false, bounds: [0.0; 4] });
+        self.emit_selection();
         self.emit_undo_state();
     }
 
@@ -2143,6 +2249,9 @@ impl Core {
 
     fn restore_transform_sources(&mut self, t: ActiveTransform) {
         let Some(d) = &mut self.doc else { return };
+        if let Some((original_sel, _)) = t.selection {
+            d.doc.selection = Some(original_sel);
+        }
         for (id, original, _) in t.sources {
             if let Some(grid) = d.doc.grid_mut(id) {
                 *grid = original;
@@ -2683,6 +2792,42 @@ struct ClipLayer {
 }
 
 /// Deletes `ids` (groups with their contents) as one undo step; at least one pixel layer remains.
+/// Splits `layer`'s pixels by the selection: (selected part, the rest). `None` when nothing on the
+/// layer is selected.
+fn split_by_selection(gpu: &GpuContext, doc: &Document, layer: LayerId) -> Option<(TileGrid, TileGrid)> {
+    let grid = doc.grid(layer)?;
+    let selection = doc.selection.as_ref()?;
+    let keys: Vec<TileKey> = grid.keys().copied().collect();
+    let px = grid.read_tiles(gpu, &keys);
+    let cov = selection.read_tiles(gpu, &keys);
+    let mut lifted = TileGrid::new(LAYER_FORMAT, doc.size);
+    let mut rest = TileGrid::new(LAYER_FORMAT, doc.size);
+    for ((k, p), c) in keys.iter().zip(px).zip(cov) {
+        let Some(p) = p else { continue };
+        let Some(c) = c else {
+            rest.write_tile(gpu, *k, &p);
+            continue;
+        };
+        let mut a = p.clone();
+        let mut b = p;
+        for ((x, y), s) in a.chunks_exact_mut(4).zip(b.chunks_exact_mut(4)).zip(c.chunks_exact(4)) {
+            let s = s[3] as u32;
+            for i in 0..4 {
+                let v = x[i] as u32;
+                x[i] = ((v * s + 127) / 255) as u8;
+                y[i] = ((v * (255 - s) + 127) / 255) as u8;
+            }
+        }
+        if a.iter().any(|&v| v != 0) {
+            lifted.write_tile(gpu, *k, &a);
+        }
+        if b.iter().any(|&v| v != 0) {
+            rest.write_tile(gpu, *k, &b);
+        }
+    }
+    (lifted.tile_count() > 0).then_some((lifted, rest))
+}
+
 /// Tight bounds of the non-transparent pixels in `grid` (one readback, once per transform).
 fn content_bounds(gpu: &GpuContext, grid: &TileGrid) -> Option<IRect> {
     let keys: Vec<TileKey> = grid.keys().copied().collect();

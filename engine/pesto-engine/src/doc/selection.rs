@@ -171,6 +171,119 @@ pub fn outline(width: u32, height: u32, step: u32, alpha: impl Fn(u32, u32) -> u
     out
 }
 
+/// Magic wand: coverage (255 / 0, canvas-sized) of the pixels connected to (`x`, `y`) whose colour
+/// is within `tolerance` (0..1 of the full channel range, largest channel difference) of the seed.
+/// `rgba` is canvas-sized RGBA8.
+pub fn flood(rgba: &[u8], width: u32, height: u32, x: u32, y: u32, tolerance: f32) -> Vec<u8> {
+    let (w, h) = (width as usize, height as usize);
+    let mut out = vec![0u8; w * h];
+    if x >= width || y >= height {
+        return out;
+    }
+    let tol = (tolerance.clamp(0.0, 1.0) * 255.0).round() as i32;
+    let seed = &rgba[(y as usize * w + x as usize) * 4..][..4];
+    let seed = [seed[0] as i32, seed[1] as i32, seed[2] as i32, seed[3] as i32];
+    let matches = |i: usize| {
+        let p = &rgba[i * 4..i * 4 + 4];
+        (0..4).all(|c| (p[c] as i32 - seed[c]).abs() <= tol)
+    };
+    // Scanline fill: each popped seed fills its whole run, then queues the rows above and below.
+    let mut stack = vec![(x as usize, y as usize)];
+    while let Some((sx, sy)) = stack.pop() {
+        let row = sy * w;
+        if out[row + sx] != 0 || !matches(row + sx) {
+            continue;
+        }
+        let mut l = sx;
+        while l > 0 && out[row + l - 1] == 0 && matches(row + l - 1) {
+            l -= 1;
+        }
+        let mut r = sx;
+        while r + 1 < w && out[row + r + 1] == 0 && matches(row + r + 1) {
+            r += 1;
+        }
+        for i in l..=r {
+            out[row + i] = 255;
+        }
+        for ny in [sy.wrapping_sub(1), sy + 1] {
+            if ny >= h {
+                continue;
+            }
+            let nrow = ny * w;
+            let mut i = l;
+            while i <= r {
+                if out[nrow + i] == 0 && matches(nrow + i) {
+                    stack.push((i, ny));
+                    // Skip the rest of this run; it fills from the pushed seed.
+                    while i <= r && matches(nrow + i) {
+                        i += 1;
+                    }
+                } else {
+                    i += 1;
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Feathers canvas-sized coverage in place: an approximately Gaussian blur (three box passes per
+/// axis) with standard deviation `radius / 2` px.
+pub fn feather(alpha: &mut [u8], width: u32, height: u32, radius: f32) {
+    if radius < 0.5 {
+        return;
+    }
+    let (w, h) = (width as usize, height as usize);
+    let sigma = radius / 2.0;
+    // Box width for three passes approximating the Gaussian.
+    let bw = ((12.0 * sigma * sigma / 3.0 + 1.0).sqrt().round() as usize).max(1);
+    let r = bw / 2;
+    let mut buf: Vec<f32> = alpha.iter().map(|&a| a as f32).collect();
+    let mut tmp = vec![0f32; buf.len()];
+    let pass = |src: &[f32], dst: &mut [f32], len: usize, count: usize, stride: usize, step: usize| {
+        for line in 0..count {
+            let base = line * stride;
+            let at = |i: isize| -> f32 { src[base + (i.clamp(0, len as isize - 1) as usize) * step] };
+            let mut sum: f32 = (-(r as isize)..=r as isize).map(at).sum();
+            let n = (2 * r + 1) as f32;
+            for i in 0..len {
+                dst[base + i * step] = sum / n;
+                sum += at(i as isize + r as isize + 1) - at(i as isize - r as isize);
+            }
+        }
+    };
+    for _ in 0..3 {
+        pass(&buf, &mut tmp, w, h, w, 1);
+        pass(&tmp, &mut buf, h, w, 1, w);
+    }
+    for (a, v) in alpha.iter_mut().zip(buf) {
+        *a = v.round().clamp(0.0, 255.0) as u8;
+    }
+}
+
+/// The 256×256 coverage of `key` cut out of canvas-sized coverage (`None` if all zero).
+pub fn tile_from_full(full: &[u8], width: u32, height: u32, key: TileKey) -> Option<Vec<u8>> {
+    let mut out = vec![0u8; TILE * TILE];
+    let o = key.origin();
+    let mut any = false;
+    for ty in 0..TILE {
+        let y = o.y + ty as i32;
+        if y < 0 || y >= height as i32 {
+            continue;
+        }
+        for tx in 0..TILE {
+            let x = o.x + tx as i32;
+            if x < 0 || x >= width as i32 {
+                continue;
+            }
+            let v = full[y as usize * width as usize + x as usize];
+            out[ty * TILE + tx] = v;
+            any |= v != 0;
+        }
+    }
+    any.then_some(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -206,5 +319,35 @@ mod tests {
         let min = xs.iter().cloned().fold(f32::MAX, f32::min);
         let max = xs.iter().cloned().fold(f32::MIN, f32::max);
         assert!((min - 19.0).abs() <= 2.0 && (max - 59.0).abs() <= 2.0, "{min} {max}");
+    }
+
+    #[test]
+    fn flood_fills_a_connected_region_only() {
+        // 8x4: left half red, right half blue, with a red column at x=7 (not connected).
+        let (w, h) = (8u32, 4u32);
+        let mut img = vec![0u8; (w * h * 4) as usize];
+        for y in 0..h {
+            for x in 0..w {
+                let i = ((y * w + x) * 4) as usize;
+                let red = x < 4 || x == 7;
+                img[i..i + 4].copy_from_slice(&if red { [255, 0, 0, 255] } else { [0, 0, 255, 255] });
+                if x == 7 { img[i..i + 4].copy_from_slice(&[255, 0, 0, 255]); }
+                if x >= 4 && x < 7 { img[i..i + 4].copy_from_slice(&[0, 0, 255, 255]); }
+            }
+        }
+        let cov = flood(&img, w, h, 1, 1, 0.1);
+        assert!((0..h).all(|y| (0..4).all(|x| cov[(y * w + x) as usize] == 255)));
+        assert!((0..h).all(|y| (4..8).all(|x| cov[(y * w + x) as usize] == 0)), "x=7 is red but not connected");
+    }
+
+    #[test]
+    fn feather_softens_an_edge_symmetrically() {
+        let (w, h) = (64u32, 8u32);
+        let mut a: Vec<u8> = (0..w * h).map(|i| if i % w < 32 { 255 } else { 0 }).collect();
+        feather(&mut a, w, h, 8.0);
+        let row = &a[(4 * w) as usize..(5 * w) as usize];
+        assert!(row[10] > 245 && row[54] < 10, "far from the edge stays put");
+        assert!((row[31] as i32 + row[32] as i32 - 255).abs() < 12, "the edge sits at half");
+        assert!(row[28] < 250 && row[35] > 5, "the edge is soft");
     }
 }

@@ -5,7 +5,7 @@ use glam::{UVec2, Vec2};
 use pesto_engine::doc::selection::SelectionMode;
 use pesto_engine::doc::LayerId;
 use pesto_engine::input::{InputSample, StrokePhase, ToolKind};
-use pesto_engine::runtime::{Command, Engine, EngineConfig, Event, LayerCommand, LayerInfo, SelectionCommand, SurfaceTarget};
+use pesto_engine::runtime::{Command, Engine, EngineConfig, Event, LayerCommand, LayerInfo, SelectionCommand, SurfaceTarget, TransformCommand};
 use std::path::Path;
 
 const SIZE: u32 = 256;
@@ -172,4 +172,72 @@ fn mask_from_selection_hides_the_outside() {
     assert!(ink(&img, 120, 60) && !ink(&img, 40, 60));
     e.send(Command::Undo);
     assert!(ink(&image(&e, dir.path(), "unmasked"), 40, 60));
+}
+
+#[test]
+fn the_magic_wand_selects_the_connected_area() {
+    let dir = tempfile::tempdir().unwrap();
+    let e = start(dir.path());
+    line(&e, 60.0);
+    line(&e, 160.0);
+    // Tap the top line on the active layer, then clear: only that line goes.
+    e.send(Command::Selection(SelectionCommand::Wand { x: 128.0, y: 60.0, tolerance: 0.3, all_layers: false, mode: SelectionMode::Replace }));
+    e.send(Command::Selection(SelectionCommand::Clear));
+    let img = image(&e, dir.path(), "wand-cleared");
+    assert!(!ink(&img, 128, 60) && ink(&img, 128, 160));
+    // Sampling all layers on the white paper selects the band of paper between the two lines.
+    e.send(Command::Undo);
+    e.send(Command::Selection(SelectionCommand::Wand { x: 10.0, y: 110.0, tolerance: 0.1, all_layers: true, mode: SelectionMode::Replace }));
+    e.send(Command::Selection(SelectionCommand::Fill));
+    let img = image(&e, dir.path(), "wand-paper");
+    assert!(ink(&img, 128, 110) && !ink(&img, 128, 220), "the paper band between the lines is filled, not the one below");
+}
+
+#[test]
+fn feather_softens_the_selection_edge() {
+    let dir = tempfile::tempdir().unwrap();
+    let e = start(dir.path());
+    e.send(rect(64.0, 64.0, 192.0, 192.0, SelectionMode::Replace));
+    e.send(Command::Selection(SelectionCommand::Feather { radius: 24.0 }));
+    e.send(Command::Selection(SelectionCommand::Fill));
+    let img = image(&e, dir.path(), "feathered");
+    let at = |x: u32| px(&img, x, 128)[1]; // green channel: 255 on paper, 0 under full red
+    assert!(at(128) < 10, "the middle is fully filled");
+    assert!(at(30) > 245, "far outside is untouched");
+    assert!(at(64) > 60 && at(64) < 200, "the edge is half filled: {}", at(64));
+}
+
+#[test]
+fn transforming_a_selection_moves_only_the_selected_pixels() {
+    let dir = tempfile::tempdir().unwrap();
+    let e = start(dir.path());
+    line(&e, 60.0);
+    e.send(rect(96.0, 0.0, 160.0, 120.0, SelectionMode::Replace));
+    e.send(Command::Transform(TransformCommand::Begin));
+    let bounds = events(&e).into_iter().find_map(|ev| match ev {
+        Event::Transform { active: true, bounds } => Some(bounds),
+        _ => None,
+    });
+    let b = bounds.expect("transform starts");
+    assert!((b[0] - 96.0).abs() < 2.0 && (b[2] - 160.0).abs() < 2.0, "bounds of the selected part: {b:?}");
+    e.send(Command::Transform(TransformCommand::Update { matrix: [1.0, 0.0, 0.0, 0.0, 1.0, 100.0] }));
+    let live = image(&e, dir.path(), "sel-live");
+    assert!(ink(&live, 128, 160) && !ink(&live, 128, 60) && ink(&live, 40, 60) && ink(&live, 200, 60), "live: the cut piece moves, the rest stays");
+    e.send(Command::Transform(TransformCommand::Commit));
+    let sel = events(&e).into_iter().rev().find_map(|ev| match ev {
+        Event::Selection { active: true, bounds, .. } => Some(bounds),
+        _ => None,
+    });
+    let sb = sel.expect("selection moved");
+    assert!((sb[1] - 100.0).abs() < 3.0, "the selection moved down with it: {sb:?}");
+    let img = image(&e, dir.path(), "sel-moved");
+    assert!(ink(&img, 128, 160) && !ink(&img, 128, 60) && ink(&img, 40, 60));
+    // Painting is now clipped to the moved selection.
+    line(&e, 200.0);
+    let img = image(&e, dir.path(), "sel-paint");
+    assert!(ink(&img, 128, 200) && !ink(&img, 40, 200), "the moved selection (x 96..160, y 100..220) clips the line");
+    e.send(Command::Undo); // the line
+    e.send(Command::Undo); // the transform
+    let img = image(&e, dir.path(), "sel-undone");
+    assert!(ink(&img, 128, 60) && !ink(&img, 128, 160));
 }

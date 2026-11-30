@@ -75,6 +75,9 @@ struct Uniforms {
 
 pub struct TransformPipeline {
     pipeline: wgpu::RenderPipeline,
+    /// Same pass blended "over" what is already in the tile (a transformed selection over the rest
+    /// of its layer).
+    pipeline_over: wgpu::RenderPipeline,
     layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
 }
@@ -120,19 +123,36 @@ impl TransformPipeline {
             entries: &[uniform_entry(0, wgpu::ShaderStages::FRAGMENT), texture_entry(1, wgpu::TextureViewDimension::D2, true), sampler_entry(2)],
         });
         let pipeline = util::pipeline(gpu, "transform", &module, "vs", "fs", &layout, format, None);
-        Self { pipeline, layout, sampler: linear_sampler(gpu, wgpu::AddressMode::ClampToEdge) }
+        let pipeline_over = util::pipeline(gpu, "transform over", &module, "vs", "fs", &layout, format, Some(util::OVER));
+        Self { pipeline, pipeline_over, layout, sampler: linear_sampler(gpu, wgpu::AddressMode::ClampToEdge) }
     }
 
     /// Replaces `dst`'s contents with `src` mapped by `m` (destination = `m` × source, canvas px).
     /// Returns the tiles written.
     pub fn render(&self, gpu: &GpuContext, src: &SourceImage, m: Affine2, dst: &mut TileGrid) -> Vec<TileKey> {
+        self.render_onto(gpu, src, m, dst, None)
+    }
+
+    /// As [`Self::render`], over a copy of `base` (the part of the layer that stays put).
+    pub fn render_onto(&self, gpu: &GpuContext, src: &SourceImage, m: Affine2, dst: &mut TileGrid, base: Option<&TileGrid>) -> Vec<TileKey> {
         dst.clear();
+        let mut written: Vec<TileKey> = Vec::new();
+        if let Some(base) = base {
+            let mut enc = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("transform base") });
+            for k in base.keys() {
+                let Some(from) = base.get(*k) else { continue };
+                let to = dst.get_or_alloc(gpu, *k);
+                enc.copy_texture_to_texture(from.texture.as_image_copy(), to.texture.as_image_copy(), wgpu::Extent3d { width: TILE, height: TILE, depth_or_array_layers: 1 });
+                written.push(*k);
+            }
+            gpu.queue.submit([enc.finish()]);
+        }
         let q = quad(m, src.rect());
         let lo = q.iter().fold(Vec2::splat(f32::MAX), |a, p| a.min(*p)).floor().as_ivec2();
         let hi = q.iter().fold(Vec2::splat(f32::MIN), |a, p| a.max(*p)).ceil().as_ivec2();
         let area = IRect { min: lo, max: hi };
         if area.is_empty() || !m.matrix2.determinant().is_finite() || m.matrix2.determinant().abs() < 1e-6 {
-            return Vec::new();
+            return written;
         }
         let keys: Vec<TileKey> = dst.tiles_for_rect(area).filter(|k| quad_overlaps(&q, k.rect())).collect();
         let inv = m.inverse();
@@ -160,14 +180,19 @@ impl TransformPipeline {
                     wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&self.sampler) },
                 ],
             });
+            let over = base.is_some_and(|b| b.get(*k).is_some());
             let tile = dst.get_or_alloc(gpu, *k);
-            let mut pass = util::color_pass(&mut enc, "transform", &tile.view, wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT));
-            pass.set_pipeline(&self.pipeline);
+            let load = if over { wgpu::LoadOp::Load } else { wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT) };
+            let mut pass = util::color_pass(&mut enc, "transform", &tile.view, load);
+            pass.set_pipeline(if over { &self.pipeline_over } else { &self.pipeline });
             pass.set_bind_group(0, &bind, &[]);
             pass.draw(0..3, 0..1);
         }
         gpu.queue.submit([enc.finish()]);
-        keys
+        written.extend(keys);
+        written.sort();
+        written.dedup();
+        written
     }
 }
 
